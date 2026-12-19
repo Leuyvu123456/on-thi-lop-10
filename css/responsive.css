@@ -1,0 +1,59 @@
+/* responsive.css - Laptop, tablet, and mobile breakpoints */
+@media (max-width: 1220px) {
+  .right-panel {
+    position: fixed;
+    right: 0;
+    top: var(--topbar-height);
+    z-index: 45;
+    box-shadow: var(--shadow-lg);
+  }
+}
+
+@media (max-width: 1024px) {
+  .grid-4,
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .exam-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 820px) {
+  .sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    transform: translateX(-100%);
+    transition: transform var(--transition-normal);
+    width: var(--sidebar-width) !important;
+  }
+
+  .sidebar.mobile-open {
+    transform: translateX(0);
+  }
+
+  .main-content {
+    padding: 16px 14px 40px;
+  }
+
+  .search-trigger {
+    min-width: auto;
+  }
+
+  .search-trigger .search-label,
+  .search-kbd {
+    display: none;
+  }
+
+  .grid-2,
+  .grid-3,
+  .grid-4,
+  .kpi-strip,
+  .srs-buttons {
+    grid-template-columns: 1fr;
+  }
+}

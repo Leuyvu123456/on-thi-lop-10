@@ -1,0 +1,210 @@
+/* learning.css - Theory reader & subject catalog */
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin-bottom: 14px;
+}
+
+.breadcrumb-sep {
+  color: var(--text-muted);
+}
+
+.topic-reader {
+  font-size: var(--reading-font-size);
+  line-height: 1.75;
+}
+
+.topic-header-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-xl);
+  padding: 22px 24px;
+  margin-bottom: 18px;
+}
+
+.topic-title {
+  font-size: 1.5rem;
+  font-weight: 700;
+  margin-bottom: 10px;
+}
+
+.topic-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+
+.theory-section {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 18px 22px;
+  margin-bottom: 14px;
+}
+
+.theory-section-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--color-primary);
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.theory-section p {
+  margin-bottom: 8px;
+}
+
+.theory-section p:last-child {
+  margin-bottom: 0;
+}
+
+.theory-section ul,
+.theory-section ol {
+  padding-left: 20px;
+  margin: 6px 0;
+}
+
+.theory-section ul { list-style: disc; }
+.theory-section ol { list-style: decimal; }
+
+.theory-section li {
+  margin-bottom: 5px;
+}
+
+.formula-box {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-left: 4px solid var(--color-primary);
+  border-radius: var(--radius-md);
+  padding: 14px 18px;
+  margin: 10px 0;
+  overflow-x: auto;
+  font-size: 1.02em;
+}
+
+.trap-box {
+  background-color: var(--color-warning-soft);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+}
+
+.tip-box {
+  background-color: var(--color-secondary-soft);
+  border: 1px solid rgba(25, 182, 164, 0.35);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+}
+
+.self-check-box {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  margin-top: 10px;
+}
+
+.self-check-option {
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  margin-top: 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-card);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.self-check-option:hover {
+  border-color: var(--color-primary);
+}
+
+.self-check-option.correct {
+  background-color: var(--color-success-soft);
+  border-color: var(--color-success);
+  color: var(--color-success);
+  font-weight: 600;
+}
+
+.self-check-option.wrong {
+  background-color: var(--color-error-soft);
+  border-color: var(--color-error);
+  color: var(--color-error);
+}
+
+/* Subject topic catalog cards */
+.topic-list-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.topic-item-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 13px 15px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.topic-item-card:hover {
+  border-color: var(--color-primary);
+  background-color: var(--bg-card-hover);
+}
+
+.topic-item-name {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--text-primary);
+}
+
+.topic-item-meta {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+/* AI deep explanation panel */
+.ai-response-box {
+  background-color: var(--bg-card);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  margin-top: 16px;
+}
+
+.ai-response-content h3,
+.ai-response-content h4 {
+  color: var(--color-accent);
+  margin: 12px 0 6px;
+  font-size: 0.96rem;
+}
+
+.ai-response-content p {
+  margin-bottom: 8px;
+}
+
+.ai-response-content ul,
+.ai-response-content ol {
+  padding-left: 20px;
+  margin-bottom: 8px;
+}
+
+.ai-response-content ul { list-style: disc; }
+.ai-response-content ol { list-style: decimal; }

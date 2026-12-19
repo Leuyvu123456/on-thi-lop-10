@@ -1,0 +1,73 @@
+/* flashcards-seed.js - Curated Sample Flashcards (Heavy Focus on English THCS Vocab + Core Formulas) */
+window.App = window.App || {};
+
+window.App.FlashcardsSeed = [
+  // === TIẾNG ANH: 12 CHỦ ĐIỂM TỪ VỰNG THCS & PHRASAL VERBS / IDIOMS ===
+  { id: 'seed_en_01', subject: 'english', grade: 9, question: 'sustainable (adj) /səˈsteɪ.nə.bəl/', answer: 'bền vững, không gây hại môi trường', formula: 'sustainability (n) • sustainable development' },
+  { id: 'seed_en_02', subject: 'english', grade: 9, question: 'biodiversity (n) /ˌbaɪ.oʊ.dɪˈvɜː.sə.ti/', answer: 'đa dạng sinh học', formula: 'protect biodiversity (bảo vệ đa dạng sinh học)' },
+  { id: 'seed_en_03', subject: 'english', grade: 9, question: 'renewable (adj) /rɪˈnjuː.ə.bəl/', answer: 'có thể tái tạo (năng lượng)', formula: 'renewable energy: solar, wind, hydro' },
+  { id: 'seed_en_04', subject: 'english', grade: 8, question: 'pollutant (n) /pəˈluː.tənt/', answer: 'chất gây ô nhiễm', formula: 'pollute (v) → pollution (n) → polluted (adj)' },
+  { id: 'seed_en_05', subject: 'english', grade: 9, question: 'deforestation (n)', answer: 'nạn phá rừng', formula: 'lead to deforestation & soil erosion' },
+  { id: 'seed_en_06', subject: 'english', grade: 8, question: 'heritage (n) /ˈher.ɪ.tɪdʒ/', answer: 'di sản', formula: 'cultural / world heritage site' },
+  { id: 'seed_en_07', subject: 'english', grade: 9, question: 'preserve (v) /prɪˈzɜːv/', answer: 'bảo tồn, gìn giữ', formula: 'preservation (n) • preserve traditions' },
+  { id: 'seed_en_08', subject: 'english', grade: 9, question: 'artisan (n) /ˌɑː.tɪˈzæn/', answer: 'nghệ nhân, thợ thủ công', formula: 'local artisans in a craft village' },
+  { id: 'seed_en_09', subject: 'english', grade: 8, question: 'tradition (n) → ? (adj)', answer: 'traditional (thuộc về truyền thống)', formula: 'traditionally (adv)' },
+  { id: 'seed_en_10', subject: 'english', grade: 9, question: 'congested (adj) /kənˈdʒes.tɪd/', answer: 'tắc nghẽn (giao thông)', formula: 'traffic congestion (n)' },
+  { id: 'seed_en_11', subject: 'english', grade: 9, question: 'amenity (n) /əˈmiː.nə.ti/', answer: 'tiện nghi (đô thị, khách sạn)', formula: 'public amenities: parks, libraries' },
+  { id: 'seed_en_12', subject: 'english', grade: 9, question: 'liveable (adj) /ˈlɪv.ə.bəl/', answer: 'đáng sống', formula: 'a liveable city' },
+  { id: 'seed_en_13', subject: 'english', grade: 9, question: 'affordable (adj) /əˈfɔː.də.bəl/', answer: 'giá cả phải chăng, vừa túi tiền', formula: 'afford (v) + to-V' },
+  { id: 'seed_en_14', subject: 'english', grade: 9, question: 'career (n) /kəˈrɪər/', answer: 'sự nghiệp, nghề nghiệp lâu dài', formula: 'career path / pursue a career' },
+  { id: 'seed_en_15', subject: 'english', grade: 9, question: 'qualification (n)', answer: 'bằng cấp, trình độ chuyên môn', formula: 'qualify (v) → qualified (adj)' },
+  { id: 'seed_en_16', subject: 'english', grade: 9, question: 'bilingual (adj) /baɪˈlɪŋ.ɡwəl/', answer: 'song ngữ (dùng thông thạo 2 thứ tiếng)', formula: 'fluent in (thông thạo)' },
+  { id: 'seed_en_17', subject: 'english', grade: 9, question: 'globalization (n)', answer: 'toàn cầu hóa', formula: 'global (adj) → globally (adv)' },
+  { id: 'seed_en_18', subject: 'english', grade: 9, question: 'breakthrough (n)', answer: 'bước đột phá', formula: 'a major scientific breakthrough' },
+  { id: 'seed_en_19', subject: 'english', grade: 8, question: 'cyberbullying (n)', answer: 'bắt nạt trên mạng', formula: 'social media & online safety' },
+  { id: 'seed_en_20', subject: 'english', grade: 8, question: 'innovative (adj) /ˈɪn.ə.və.tɪv/', answer: 'đổi mới, sáng tạo', formula: 'innovation (n) • innovate (v)' },
+  { id: 'seed_en_21', subject: 'english', grade: 7, question: 'balanced diet (n)', answer: 'chế độ ăn cân bằng', formula: 'avoid junk food & stay hydrated' },
+  { id: 'seed_en_22', subject: 'english', grade: 9, question: 'mental health (n)', answer: 'sức khỏe tinh thần', formula: 'reduce stress & anxiety' },
+  { id: 'seed_en_23', subject: 'english', grade: 8, question: 'nutritious (adj) /njuːˈtrɪʃ.əs/', answer: 'bổ dưỡng, giàu dinh dưỡng', formula: 'nutrition (n) • nutrient (n)' },
+  { id: 'seed_en_24', subject: 'english', grade: 9, question: 'itinerary (n) /aɪˈtɪn.ər.ər.i/', answer: 'lịch trình chuyến đi', formula: 'plan an itinerary' },
+  { id: 'seed_en_25', subject: 'english', grade: 8, question: 'destination (n)', answer: 'điểm đến (du lịch)', formula: 'popular tourist destination' },
+  { id: 'seed_en_26', subject: 'english', grade: 8, question: 'breathtaking (adj)', answer: 'đẹp nghẹt thở, ngoạn mục', formula: 'breathtaking scenery' },
+  { id: 'seed_en_27', subject: 'english', grade: 9, question: 'hospitable (adj) /ˈhɒs.pɪ.tə.bəl/', answer: 'hiếu khách', formula: 'hospitality (n)' },
+  { id: 'seed_en_28', subject: 'english', grade: 7, question: 'volunteer (v/n)', answer: 'tình nguyện / tình nguyện viên', formula: 'do volunteer work (làm thiện nguyện)' },
+  { id: 'seed_en_29', subject: 'english', grade: 8, question: 'community (n)', answer: 'cộng đồng', formula: 'community service' },
+  { id: 'seed_en_30', subject: 'english', grade: 7, question: 'generation gap (n)', answer: 'khoảng cách thế hệ', formula: 'bridge the generation gap' },
+  { id: 'seed_en_31', subject: 'english', grade: 9, question: 'Phrasal verb: turn down', answer: 'từ chối; vặn nhỏ (âm lượng)', formula: 'She turned down the job offer.' },
+  { id: 'seed_en_32', subject: 'english', grade: 9, question: 'Phrasal verb: look forward to', answer: 'mong đợi (cộng V-ing / N)', formula: 'I look forward to seeing you.' },
+  { id: 'seed_en_33', subject: 'english', grade: 9, question: 'Phrasal verb: put off', answer: 'trì hoãn (= delay / postpone)', formula: 'Never put off studying until tomorrow.' },
+  { id: 'seed_en_34', subject: 'english', grade: 9, question: 'Phrasal verb: come across', answer: 'tình cờ gặp / thấy', formula: 'I came across an old photo.' },
+  { id: 'seed_en_35', subject: 'english', grade: 9, question: 'Phrasal verb: carry out', answer: 'tiến hành, thực hiện (khảo sát, thí nghiệm)', formula: 'carry out a survey / experiment' },
+  { id: 'seed_en_36', subject: 'english', grade: 9, question: 'Phrasal verb: give up', answer: 'từ bỏ (+ V-ing)', formula: 'Don’t give up on your dream.' },
+  { id: 'seed_en_37', subject: 'english', grade: 9, question: 'Phrasal verb: pass down', answer: 'truyền lại (cho thế hệ sau)', formula: 'pass down traditional crafts' },
+  { id: 'seed_en_38', subject: 'english', grade: 9, question: 'Phrasal verb: find out', answer: 'tìm ra, phát hiện thông tin', formula: 'find out the truth' },
+  { id: 'seed_en_39', subject: 'english', grade: 9, question: 'Phrasal verb: run out of', answer: 'cạn kiệt, hết sạch', formula: 'run out of time / money' },
+  { id: 'seed_en_40', subject: 'english', grade: 9, question: 'Phrasal verb: get on with', answer: 'hòa thuận với (= get along with)', formula: 'get on well with classmates' },
+  { id: 'seed_en_41', subject: 'english', grade: 9, question: 'Idiom: a piece of cake', answer: 'rất dễ dàng', formula: 'The English quiz was a piece of cake.' },
+  { id: 'seed_en_42', subject: 'english', grade: 9, question: 'Idiom: once in a blue moon', answer: 'rất hiếm khi xảy ra', formula: 'He eats fast food once in a blue moon.' },
+  { id: 'seed_en_43', subject: 'english', grade: 9, question: 'Idiom: hit the books', answer: 'học hành chăm chỉ, ôn thi gấp rút', formula: 'I have to hit the books for the exam.' },
+  { id: 'seed_en_44', subject: 'english', grade: 9, question: 'Idiom: under the weather', answer: 'cảm thấy không khỏe, hơi ốm', formula: 'She felt a bit under the weather today.' },
+  { id: 'seed_en_45', subject: 'english', grade: 9, question: 'Phân biệt: used to V vs be used to V-ing', answer: 'used to V: đã từng (quá khứ)\nbe used to V-ing: quen với việc gì', formula: 'I am used to waking up early.' },
+
+  // === TOÁN HỌC ===
+  { id: 'seed_math_01', subject: 'toan', grade: 9, question: 'Hệ thức Vi-ét cho ax² + bx + c = 0 (Δ ≥ 0)', answer: 'Tổng hai nghiệm S = -b/a\nTích hai nghiệm P = c/a', formula: 'x₁² + x₂² = S² - 2P' },
+  { id: 'seed_math_02', subject: 'toan', grade: 9, question: 'Công thức nghiệm phương trình bậc hai', answer: 'Δ = b² - 4ac. Nếu Δ > 0 có 2 nghiệm phân biệt.', formula: 'x₁,₂ = (-b ± √Δ) / (2a)' },
+  { id: 'seed_math_03', subject: 'toan', grade: 9, question: 'Hằng đẳng thức căn bậc hai √(A²)', answer: 'Bằng |A| (A nếu A ≥ 0; -A nếu A < 0)', formula: 'Điều kiện xác định √A: A ≥ 0' },
+  { id: 'seed_math_04', subject: 'toan', grade: 9, question: '4 tỉ số lượng giác góc nhọn α', answer: 'sin = Đối/Huyền • cos = Kề/Huyền\ntan = Đối/Kề • cot = Kề/Đối', formula: 'sin²α + cos²α = 1' },
+  { id: 'seed_math_05', subject: 'toan', grade: 9, question: '4 dấu hiệu nhận biết tứ giác nội tiếp', answer: '1) Tổng 2 góc đối = 180°\n2) 2 đỉnh kề cùng nhìn 1 cạnh dưới góc bằng nhau\n3) Góc ngoài = góc trong đối\n4) 4 đỉnh cách đều 1 điểm', formula: '' },
+  { id: 'seed_math_06', subject: 'toan', grade: 9, question: 'Độ dài cung & Diện tích hình quạt tròn', answer: 'l = (πRn)/180\nS = (πR²n)/360 = lR/2', formula: 'n là số đo cung (°)' },
+  { id: 'seed_math_07', subject: 'toan', grade: 8, question: 'Định lí Pythagore', answer: 'Trong tam giác vuông: bình phương cạnh huyền bằng tổng bình phương 2 cạnh góc vuông.', formula: 'BC² = AB² + AC²' },
+  { id: 'seed_math_08', subject: 'toan', grade: 8, question: '7 hằng đẳng thức đáng nhớ (3 cái đầu)', answer: '(A+B)² = A²+2AB+B²\n(A-B)² = A²-2AB+B²\nA²-B² = (A-B)(A+B)', formula: '' },
+
+  // === KHOA HỌC TỰ NHIÊN ===
+  { id: 'seed_khtn_01', subject: 'khtn', grade: 9, question: 'Định luật Ohm', answer: 'Cường độ dòng điện tỉ lệ thuận U, tỉ lệ nghịch R.', formula: 'I = U / R (A, V, Ω)' },
+  { id: 'seed_khtn_02', subject: 'khtn', grade: 9, question: 'Công suất điện & Công cơ học', answer: 'Công suất điện: P = U·I = I²R = U²/R\nCông cơ học: A = F·s', formula: 'Đơn vị: W và J' },
+  { id: 'seed_khtn_03', subject: 'khtn', grade: 8, question: 'Số mol khí ở điều kiện chuẩn (GDPT 2018)', answer: 'Ở 25°C, 1 bar thì 1 mol khí chiếm ≈ 24,79 lít', formula: 'n = V / 24,79 • n = m / M' },
+  { id: 'seed_khtn_04', subject: 'khtn', grade: 8, question: 'Nồng độ phần trăm C% và Nồng độ mol CM', answer: 'C% = (m_ct / m_dd) × 100%\nCM = n / V (V tính bằng L)', formula: '' },
+  { id: 'seed_khtn_05', subject: 'khtn', grade: 9, question: 'Nguyên tắc bổ sung trong DNA và RNA', answer: 'DNA: A – T, G – C\nRNA (mRNA): A – U, G – C', formula: 'Phiên mã: DNA → RNA; Dịch mã: RNA → Protein' },
+
+  // === NGỮ VĂN ===
+  { id: 'seed_van_01', subject: 'van', grade: 8, question: 'Phân biệt Ẩn dụ và Hoán dụ', answer: 'Ẩn dụ: quan hệ TƯƠNG ĐỒNG (giống nhau)\nHoán dụ: quan hệ TƯƠNG CẬN (gần gũi, đi liền)', formula: '' },
+  { id: 'seed_van_02', subject: 'van', grade: 9, question: 'Bố cục đoạn văn Nghị luận xã hội (200 chữ)', answer: 'Mở đoạn (nêu vấn đề) → Thân đoạn (giải thích, bàn luận, dẫn chứng thực tế, phản đề, bài học) → Kết đoạn', formula: 'Viết liền mạch, KHÔNG xuống dòng giữa chừng' },
+  { id: 'seed_van_03', subject: 'van', grade: 9, question: 'Các phép liên kết câu thường gặp', answer: 'Phép lặp • Phép thế • Phép nối • Phép liên tưởng/đồng nghĩa/trái nghĩa', formula: '' }
+];

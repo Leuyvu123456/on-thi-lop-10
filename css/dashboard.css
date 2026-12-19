@@ -1,0 +1,194 @@
+/* dashboard.css - Dashboard & Knowledge Mastery Map */
+.hero-banner {
+  background: linear-gradient(135deg, rgba(86, 133, 245, 0.16), rgba(167, 139, 250, 0.12));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  padding: 22px 26px;
+  margin-bottom: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.hero-greeting h1 {
+  font-size: 1.45rem;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.hero-date {
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+}
+
+.countdown-box {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.countdown-number {
+  font-size: 1.75rem;
+  font-weight: 800;
+  color: var(--color-primary);
+  line-height: 1;
+  font-family: var(--font-mono);
+}
+
+.countdown-label {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+/* Subject summary cards */
+.subject-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: border-color var(--transition-fast), transform var(--transition-fast);
+  cursor: pointer;
+}
+
+.subject-card:hover {
+  border-color: var(--color-primary);
+  transform: translateY(-2px);
+}
+
+.subject-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.subject-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.subject-stats-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.79rem;
+  color: var(--text-secondary);
+}
+
+.subject-stats-row strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* Knowledge Mastery Map */
+.mastery-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+
+.mastery-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.mastery-cell {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background-color: var(--map-unlearned);
+  transition: transform var(--transition-fast), outline var(--transition-fast);
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.mastery-cell:hover {
+  transform: scale(1.25);
+  outline: 2px solid var(--text-primary);
+  z-index: 2;
+}
+
+.mastery-cell.status-unlearned { background-color: var(--map-unlearned); }
+.mastery-cell.status-learning { background-color: var(--map-learning); }
+.mastery-cell.status-mastered { background-color: var(--map-mastered); }
+.mastery-cell.status-review { background-color: var(--map-review); }
+.mastery-cell.status-weak { background-color: var(--map-weak); }
+
+.mastery-subject-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.mastery-subject-row:last-child {
+  border-bottom: none;
+}
+
+/* KPI small strip */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.kpi-box {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.kpi-value {
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.kpi-label {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+/* SVG chart containers */
+.chart-wrap {
+  width: 100%;
+  min-height: 190px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.chart-svg {
+  width: 100%;
+  height: 190px;
+  overflow: visible;
+}

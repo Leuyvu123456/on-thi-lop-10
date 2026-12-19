@@ -1,0 +1,47 @@
+/* variables.css - Design tokens & typography */
+:root {
+  --font-sans: 'Be Vietnam Pro', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font-ui: 'Inter', 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Brand & semantic colors (spec Section IV.1) */
+  --color-primary: #5685F5;
+  --color-primary-hover: #4170E0;
+  --color-primary-soft: rgba(86, 133, 245, 0.14);
+  --color-secondary: #19B6A4;
+  --color-secondary-soft: rgba(25, 182, 164, 0.14);
+  --color-accent: #A78BFA;
+  --color-accent-soft: rgba(167, 139, 250, 0.14);
+
+  --color-success: #22C55E;
+  --color-success-soft: rgba(34, 197, 94, 0.14);
+  --color-warning: #F59E0B;
+  --color-warning-soft: rgba(245, 158, 11, 0.14);
+  --color-error: #EF4444;
+  --color-error-soft: rgba(239, 68, 68, 0.14);
+
+  /* Subject accent colors */
+  --subj-toan: #5685F5;
+  --subj-van: #A78BFA;
+  --subj-english: #19B6A4;
+  --subj-khtn: #F59E0B;
+
+  /* Layout metrics */
+  --sidebar-width: 272px;
+  --sidebar-collapsed-width: 68px;
+  --right-panel-width: 300px;
+  --topbar-height: 58px;
+
+  /* Spacing & radius */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+
+  /* Transitions */
+  --transition-fast: 150ms ease;
+  --transition-normal: 220ms ease;
+
+  /* Reading font scale */
+  --reading-font-size: 16px;
+}

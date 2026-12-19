@@ -1,0 +1,55 @@
+/* themes.css - Dark Mode (default per spec) & Light Mode */
+:root,
+[data-theme="dark"] {
+  --bg-base: #0B1020;
+  --bg-sidebar: #11182A;
+  --bg-card: #172238;
+  --bg-card-hover: #1E2C47;
+  --bg-elevated: #1D2A44;
+  --bg-input: #0F1629;
+  --bg-topbar: rgba(17, 24, 42, 0.92);
+
+  --text-primary: #F1F5F9;
+  --text-secondary: #94A3B8;
+  --text-muted: #64748B;
+
+  --border-color: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.28);
+
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --shadow-lg: 0 18px 42px rgba(0, 0, 0, 0.5);
+
+  --map-unlearned: #28354D;
+  --map-learning: #3B82F6;
+  --map-mastered: #22C55E;
+  --map-review: #F59E0B;
+  --map-weak: #EF4444;
+}
+
+[data-theme="light"] {
+  --bg-base: #F4F6FB;
+  --bg-sidebar: #FFFFFF;
+  --bg-card: #FFFFFF;
+  --bg-card-hover: #F1F5F9;
+  --bg-elevated: #FFFFFF;
+  --bg-input: #F8FAFC;
+  --bg-topbar: rgba(255, 255, 255, 0.94);
+
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
+
+  --border-color: rgba(15, 23, 42, 0.1);
+  --border-strong: rgba(15, 23, 42, 0.18);
+
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 6px 18px rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 14px 36px rgba(15, 23, 42, 0.12);
+
+  --map-unlearned: #CBD5E1;
+  --map-learning: #60A5FA;
+  --map-mastered: #22C55E;
+  --map-review: #F59E0B;
+  --map-weak: #EF4444;
+}
