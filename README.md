@@ -1,44 +1,44 @@
-# on-thi-lop-10
+# LOCAL AI LEARNING SYSTEM – Luyện thi tuyển sinh lớp 10 (v1.0)
 
-Ứng dụng web tĩnh ôn thi tuyển sinh lớp 10 TPHCM (GDPT 2018). HTML, CSS, Vanilla JS — không backend, không bundler, không ES Modules.
+Ứng dụng web tĩnh chạy hoàn toàn cục bộ trên máy tính cá nhân (**HTML5 + CSS3 + Vanilla JS ES5/ES6**, **không** backend, **không** Node.js, **không** build tool, **không** ES Modules).
 
-Demo: https://leuyvu123456.github.io/on-thi-lop-10/
+## 1. Cách chạy ứng dụng
+- **Cách 1 (Mở trực tiếp):** Giải nén thư mục `LOCAL-AI-LEARNING/`, sau đó nhấp đúp vào `index.html` để mở bằng trình duyệt (`file://`).
+- **Cách 2 (VS Code Live Server):** Mở thư mục trong VS Code và chạy **Live Server** (`http://127.0.0.1:...`).
+- *Lưu ý:* Trình duyệt tách biệt dữ liệu `IndexedDB`/`localStorage` giữa giao thức `file://` và Live Server. Hãy dùng chức năng **Export Backup (JSON)** khi chuyển đổi môi trường.
 
-## Tổng quan
+## 2. Cấu hình Gemini API Key
+1. Vào mục **Cài đặt** trên thanh bên trái.
+2. Nhập Gemini API Key của bạn (tạo tại Google AI Studio).
+3. Bấm **Tải danh sách model từ API** hoặc nhập tên model thủ công.
+4. Bấm **Kiểm tra kết nối** để xác nhận.
+5. **Lưu ý bảo mật:** API Key lưu trong `localStorage` chỉ phù hợp sử dụng cá nhân trên thiết bị đáng tin cậy. Không có cách bảo mật API Key tuyệt đối khi gọi trực tiếp từ frontend. Hệ thống không hardcode Key, không log Key ra Console, không đưa Key vào prompt và không xuất Key vào file backup JSON.
 
-Kho kiến thức và dữ liệu lưu cục bộ (IndexedDB, tự fallback sang `localStorage`). Tính năng AI gọi trực tiếp Gemini API bằng key cá nhân.
+## 3. Sao lưu & Khôi phục dữ liệu
+- **Export Backup:** Vào **Cài đặt → Quản lý dữ liệu → Export Backup (JSON)**. File sao lưu chứa tiến độ học, bộ đề đã tạo, kết quả, flashcard, sổ tay lỗi sai, ghi chú và lịch sử trò chuyện (mặc định không chứa API Key).
+- **Import Backup:** Chọn file `.json` đã sao lưu, hệ thống kiểm tra định dạng/phiên bản/số lượng bản ghi rồi cho phép **Hợp nhất (Merge)** hoặc **Thay thế toàn bộ**.
+- **Xóa dữ liệu:** Yêu cầu xác nhận 2 bước (nhập chữ `XOA`) để tránh bấm nhầm.
 
-- 392 chuyên đề lớp 6–9: Toán (112), KHTN (143), Ngữ văn (85), Tiếng Anh (52 + 12 chủ điểm từ vựng).
-- Tìm kiếm offline (`Ctrl + K`), hỗ trợ tiếng Việt có dấu và không dấu.
-- Lý thuyết 14 mục/bài, KaTeX (có fallback offline), chỉnh cỡ chữ, câu hỏi tự kiểm tra.
-- Gemini 2 bước: sinh đề/rubric rồi kiểm định độc lập; validate JSON 4 lớp (không `eval`), chấm điểm bằng JS.
-- Trợ lý môn: chấm Ngữ văn theo rubric (xuất `.txt`), sửa câu Tiếng Anh 6 bước, floating chat hướng dẫn tương tác.
-- Ôn tập: Flashcard SRS, Đấu trường tốc độ offline, Sổ tay lỗi sai, Dashboard SVG + Mastery Map.
-- Giao diện 3 vùng (sidebar thu gọn, main lazy-render, right panel), Dark/Light Mode.
+## 4. Các chức năng đã hoàn thiện
+- **Kho kiến thức đầy đủ 392 chuyên đề (GDPT 2018, lớp 6–9):** Toán (112), Ngữ văn (85), Tiếng Anh (52, gồm 12 chủ điểm từ vựng THCS), KHTN (143: Vật lí, Hóa học, Sinh học).
+- **Giao diện 3 vùng:** Sidebar thu gọn + Cây kiến thức, Main Content lazy-rendered, Right Panel ẩn/hiện (tiến độ, flashcard đến hạn, ghi chú nhanh, kiến thức liên quan). Dark/Light Mode lưu bền vững.
+- **Global Search (`Ctrl + K`):** Tìm kiếm tiếng Việt có dấu và không dấu 100% offline.
+- **Dashboard thực tế:** Không dùng số liệu giả; đếm ngược ngày thi tùy chỉnh, 4 thẻ môn, biểu đồ SVG từ dữ liệu thực, bản đồ kiến thức tương tác (Mastery Map).
+- **Khu vực học lý thuyết chuẩn sư phạm:** 14 mục cấu trúc thống nhất, chỉnh cỡ chữ, 9 nút chức năng, câu hỏi tự kiểm tra nhanh, KaTeX + fallback offline.
+- **Gemini AI Engine:** Sinh đề 2 giai đoạn (Giai đoạn A tạo đề + đáp án chuẩn + lời giải + rubric; Giai đoạn B kiểm định độc lập), kiểm tra JSON 4 lớp (không `eval()`), không lộ đáp án khi làm bài, chấm deterministic bằng JavaScript.
+- **Đấu trường tốc độ (Offline):** Luyện nhanh tính điểm chuỗi trực tiếp từ kho câu hỏi tự kiểm tra.
+- **Flashcard & Spaced Repetition**, **Sổ tay lỗi sai thông minh**, **Thống kê & Lộ trình cá nhân**, **Trợ lý Ngữ văn AI (chấm bài theo rubric + tải file .txt)**, **Trợ lý Tiếng Anh AI (sửa câu 6 bước)**.
 
-## Chạy cục bộ
+## 5. Giới hạn hiện tại
+- Chưa tích hợp đọc file PDF/DOCX trực tiếp phía trình duyệt (hiện hỗ trợ nhập văn bản trực tiếp và tải file `.txt` cho chấm bài Ngữ văn).
+- Các chuyên đề nền tảng đã có đầy đủ cấu trúc 14 mục chuẩn; người dùng có thể bấm **AI giải thích sâu** hoặc **AI chỉ ra bẫy thi** để mở rộng ví dụ chuyên sâu cho từng bài học.
+- Việc lưu trữ dữ liệu trên `file://` phụ thuộc vào chính sách trình duyệt; nếu trình duyệt chặn IndexedDB, ứng dụng tự chuyển sang chế độ fallback `localStorage`.
 
-- Mở trực tiếp `index.html` (`file://`), hoặc chạy qua VS Code Live Server (`http://127.0.0.1:...`).
-- Lưu ý: `IndexedDB`/`localStorage` tách theo origin, đổi môi trường thì export JSON trước.
-
-## Cấu hình Gemini API Key
-
-Vào **Cài đặt** -> dán key (Google AI Studio) -> tải/nhập model -> **Kiểm tra kết nối**.
-
-Key lưu ở `localStorage` để gọi trực tiếp từ trình duyệt; không hardcode, không log console, không đưa vào prompt hay file backup.
-
-## Sao lưu & Khôi phục
-
-- Export: `Cài đặt -> Quản lý dữ liệu -> Export Backup (JSON)` (mặc định không kèm API key).
-- Import: kiểm tra định dạng/phiên bản/số bản ghi, chọn Merge hoặc Replace.
-- Reset: xác nhận bằng cách gõ `XOA`.
-
-## Giới hạn hiện tại
-
-- Chưa đọc trực tiếp PDF/DOCX (Ngữ văn nhận text dán hoặc `.txt`).
-- Ví dụ mở rộng/bẫy thi sinh thêm theo yêu cầu qua AI.
-- Hành vi lưu trữ trên `file://` phụ thuộc trình duyệt.
-
-## Self-host GitHub Pages
-
-Repo có `.nojekyll` và đường dẫn tương đối (`./...`): push lên `main` -> **Settings -> Pages** -> **Deploy from a branch** (`main` / `/ (root)`).
+## 6. Đưa ứng dụng lên GitHub Pages (Miễn phí)
+Dự án đã có sẵn file `.nojekyll`, logo SVG (`./assets/icons/logo.svg`) và dùng 100% đường dẫn tương đối (`./...`), nên chạy ngay trên GitHub Pages:
+1. Tạo một repository mới trên GitHub (ví dụ `on-thi-lop-10`), chọn **Public** (hoặc Private nếu dùng gói Pro).
+2. Tải toàn bộ **nội dung bên trong** thư mục `LOCAL-AI-LEARNING/` lên nhánh `main` (đảm bảo `index.html` và `.nojekyll` nằm ngay ở thư mục gốc của repo).
+3. Vào **Settings → Pages → Build and deployment**:
+   - **Source:** `Deploy from a branch`
+   - **Branch:** `main` / `/ (root)` → nhấn **Save**.
+4. Sau khoảng 1 phút, trang web sẽ hoạt động tại `https://<ten-github>.github.io/<ten-repo>/`.

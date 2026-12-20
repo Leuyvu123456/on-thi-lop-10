@@ -106,9 +106,34 @@ window.App.Learning = (function () {
     });
   }
 
-  function renderList(arr) {
+  function renderRichText(str) {
     var Utils = window.App.Utils;
-    return '<ul>' + (arr || []).map(function (x) { return '<li>' + Utils.escapeHtml(x) + '</li>'; }).join('') + '</ul>';
+    if (str == null) return '';
+    var text = String(str);
+    var mathBlocks = [];
+    // Protect KaTeX display & inline math before escaping / markdown conversion
+    text = text.replace(/\$\$[\s\S]+?\$\$|\$[^$\n]+?\$/g, function (m) {
+      var idx = mathBlocks.length;
+      mathBlocks.push(m);
+      return '@@MATHBLOCK_' + idx + '@@';
+    });
+    // Safe HTML escape
+    text = Utils.escapeHtml(text);
+    // Allow safe <u>...</u> used for phonics underline highlights
+    text = text.replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/g, '<u>$1</u>');
+    // Inline Markdown: bold, italic, code
+    text = text.replace(/\*\*([^*]+?)\*\*/g, '<strong>$1</strong>');
+    text = text.replace(/(^|[^*\w])\*([^*\n]+?)\*(?!\*)/g, '$1<em>$2</em>');
+    text = text.replace(/`([^`]+?)`/g, '<code>$1</code>');
+    // Restore KaTeX math blocks
+    text = text.replace(/@@MATHBLOCK_(\d+)@@/g, function (_, idx) {
+      return Utils.escapeHtml(mathBlocks[Number(idx)]);
+    });
+    return text;
+  }
+
+  function renderList(arr) {
+    return '<ul>' + (arr || []).map(function (x) { return '<li>' + renderRichText(x) + '</li>'; }).join('') + '</ul>';
   }
 
   function renderTopicContent(topic, subj, progress) {
@@ -160,22 +185,22 @@ window.App.Learning = (function () {
 
       // 14 pedagogical fields
       '<div class="theory-section"><div class="theory-section-title">1. Mục tiêu cần đạt</div>' + renderList(topic.objectives) + '</div>' +
-      '<div class="theory-section"><div class="theory-section-title">2. Khái niệm và định nghĩa</div><p style="white-space:pre-line;">' + Utils.escapeHtml(topic.definition) + '</p></div>' +
+      '<div class="theory-section"><div class="theory-section-title">2. Khái niệm và định nghĩa</div><p style="white-space:pre-line;">' + renderRichText(topic.definition) + '</p></div>' +
       '<div class="theory-section"><div class="theory-section-title">3. Công thức / Quy tắc trọng tâm</div>' +
-        (topic.formulas || []).map(function (f) { return '<div class="formula-box">' + Utils.escapeHtml(f) + '</div>'; }).join('') +
-        '<p class="text-sm text-secondary mt-2"><strong>Giải thích thành phần:</strong> ' + Utils.escapeHtml(topic.formulaExplain) + '</p>' +
-        '<p class="text-sm text-secondary mt-2"><strong>Điều kiện áp dụng:</strong> ' + Utils.escapeHtml(topic.conditions) + '</p>' +
+        (topic.formulas || []).map(function (f) { return '<div class="formula-box">' + renderRichText(f) + '</div>'; }).join('') +
+        '<p class="text-sm text-secondary mt-2"><strong>Giải thích thành phần:</strong> ' + renderRichText(topic.formulaExplain) + '</p>' +
+        '<p class="text-sm text-secondary mt-2"><strong>Điều kiện áp dụng:</strong> ' + renderRichText(topic.conditions) + '</p>' +
       '</div>' +
       '<div class="theory-section"><div class="theory-section-title">4. Ví dụ minh họa có lời giải</div>' +
-        '<p><strong>Đề bài:</strong> ' + Utils.escapeHtml(topic.example.prompt) + '</p>' +
-        '<div class="formula-box" style="border-left-color:var(--color-secondary);white-space:pre-line;">' + Utils.escapeHtml(topic.example.solution) + '</div>' +
+        '<p><strong>Đề bài:</strong> ' + renderRichText(topic.example.prompt) + '</p>' +
+        '<div class="formula-box" style="border-left-color:var(--color-secondary);white-space:pre-line;">' + renderRichText(topic.example.solution) + '</div>' +
       '</div>' +
       '<div class="theory-section"><div class="theory-section-title">5. Phương pháp giải bài tập</div>' + renderList(topic.method) + '</div>' +
       (Array.isArray(topic.exercises) && topic.exercises.length
         ? '<div class="theory-section"><div class="theory-section-title">5b. Bài tập tự luyện có đáp án</div>' +
             topic.exercises.map(function (ex, idx) {
-              return '<div class="panel-soft mb-2"><div class="text-sm"><strong>Bài ' + (idx + 1) + ':</strong> ' + Utils.escapeHtml(ex.prompt) + '</div>' +
-                '<div class="text-xs text-secondary mt-1"><strong>Đáp án:</strong> ' + Utils.escapeHtml(ex.answer) + '</div></div>';
+              return '<div class="panel-soft mb-2"><div class="text-sm"><strong>Bài ' + (idx + 1) + ':</strong> ' + renderRichText(ex.prompt) + '</div>' +
+                '<div class="text-xs text-secondary mt-1"><strong>Đáp án:</strong> ' + renderRichText(ex.answer) + '</div></div>';
             }).join('') +
           '</div>'
         : '') +
@@ -190,16 +215,16 @@ window.App.Learning = (function () {
         '<div class="theory-section" style="margin-bottom:0;"><div class="theory-section-title" style="color:var(--color-error);">6. Lỗi sai phổ biến</div>' + renderList(topic.commonErrors) + '</div>' +
         '<div class="theory-section" style="margin-bottom:0;"><div class="theory-section-title" style="color:var(--color-warning);">7. Bẫy thường gặp trong đề thi</div><div class="trap-box">' + renderList(topic.examTraps) + '</div></div>' +
       '</div>' +
-      '<div class="theory-section"><div class="theory-section-title" style="color:var(--color-secondary);">8. Mẹo ghi nhớ</div><div class="tip-box">' + Utils.escapeHtml(topic.memoryTip) + '</div></div>';
+      '<div class="theory-section"><div class="theory-section-title" style="color:var(--color-secondary);">8. Mẹo ghi nhớ</div><div class="tip-box">' + renderRichText(topic.memoryTip) + '</div></div>';
 
     // Self-check MCQ
     if (topic.selfCheck && topic.selfCheck.options) {
       html += '<div class="theory-section"><div class="theory-section-title">9. Câu hỏi tự kiểm tra nhanh</div>' +
         '<div class="self-check-box">' +
-          '<p><strong>' + Utils.escapeHtml(topic.selfCheck.question) + '</strong></p>';
+          '<p><strong>' + renderRichText(topic.selfCheck.question) + '</strong></p>';
       ['A', 'B', 'C', 'D'].forEach(function (optKey) {
         if (!topic.selfCheck.options[optKey]) return;
-        html += '<button class="self-check-option" data-sc-opt="' + optKey + '"><strong>' + optKey + '.</strong> ' + Utils.escapeHtml(topic.selfCheck.options[optKey]) + '</button>';
+        html += '<button class="self-check-option" data-sc-opt="' + optKey + '"><strong>' + optKey + '.</strong> ' + renderRichText(topic.selfCheck.options[optKey]) + '</button>';
       });
       html += '<div id="selfCheckFeedback" class="mt-3 text-sm"></div></div></div>';
     }
@@ -326,10 +351,10 @@ window.App.Learning = (function () {
         }
         var fb = document.getElementById('selfCheckFeedback');
         if (picked === correct) {
-          fb.innerHTML = '<div class="alert alert-success">✓ Chính xác! ' + Utils.escapeHtml(topic.selfCheck.explanation) + '</div>';
+          fb.innerHTML = '<div class="alert alert-success">✓ Chính xác! ' + renderRichText(topic.selfCheck.explanation) + '</div>';
         } else {
           this.classList.add('wrong');
-          fb.innerHTML = '<div class="alert alert-error">✗ Chưa đúng (bạn chọn ' + picked + ', đáp án là ' + correct + '). ' + Utils.escapeHtml(topic.selfCheck.explanation) + '</div>';
+          fb.innerHTML = '<div class="alert alert-error">✗ Chưa đúng (bạn chọn ' + picked + ', đáp án là ' + correct + '). ' + renderRichText(topic.selfCheck.explanation) + '</div>';
         }
       });
     }
