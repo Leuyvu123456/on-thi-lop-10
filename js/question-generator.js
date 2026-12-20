@@ -10,20 +10,32 @@ window.App.QuestionGenerator = (function () {
       ? window.App.DifficultyAnalyzer.buildTargetMatrix(config.count, config.difficulties)
       : null;
 
-    var prepPromise = window.App.QuestionDeduplicator
-      ? Promise.all([
-          window.App.QuestionDeduplicator.getHistory(),
-          window.App.QuestionDeduplicator.buildAvoidPromptSummary(config.subject, 12)
-        ])
-      : Promise.resolve([[], '']);
+    var ragQuery = [config.subject, 'lop ' + config.grade, (config.topics || []).join(' '), config.province || ''].join(' ').trim();
+    var ragPromise = (config.useRagDocs && window.App.KnowledgeLibrary)
+      ? window.App.KnowledgeLibrary.retrieveRelevantChunks(ragQuery, {
+          mode: 'all',
+          subject: config.subject,
+          limit: 4
+        })
+      : Promise.resolve([]);
+
+    var prepPromise = Promise.all([
+      window.App.QuestionDeduplicator ? window.App.QuestionDeduplicator.getHistory() : Promise.resolve([]),
+      window.App.QuestionDeduplicator ? window.App.QuestionDeduplicator.buildAvoidPromptSummary(config.subject, 12) : Promise.resolve(''),
+      ragPromise
+    ]);
 
     return prepPromise.then(function (prep) {
       var historyList = prep[0] || [];
       var avoidSummary = prep[1] || '';
+      var ragChunks = prep[2] || [];
+      var ragContext = (ragChunks.length && window.App.KnowledgeLibrary)
+        ? window.App.KnowledgeLibrary.formatContextForPrompt(ragChunks)
+        : '';
 
       function runAttempt(attemptNo) {
-        progress('Bước 1–3 (' + attemptNo + '/' + maxAttempts + '): Lập ma trận đề & sinh câu hỏi kèm đáp án chuẩn...');
-        var prompt = window.App.AIPrompts.buildExamGeneration(config, matrixCounts, avoidSummary);
+        progress('Bước 1–3 (' + attemptNo + '/' + maxAttempts + '): Lập ma trận đề & sinh câu hỏi' + (ragChunks.length ? ' (kèm ' + ragChunks.length + ' đoạn RAG)' : '') + '...');
+        var prompt = window.App.AIPrompts.buildExamGeneration(config, matrixCounts, avoidSummary, ragContext);
 
         var hasHighDiff = (config.difficulties || []).indexOf('apply_high') !== -1 || (config.difficulties || []).indexOf('apply') !== -1;
         var tokenBudget = Math.min(16384, Math.max(8192, (Number(config.count) || 5) * (hasHighDiff ? 1400 : 900)));
@@ -103,6 +115,10 @@ window.App.QuestionGenerator = (function () {
               id: examId,
               createdAt: Date.now(),
               title: v.data.title,
+              province: config.province || '',
+              examYear: config.examYear || '',
+              ragUsedCount: ragChunks.length,
+
               subject: v.data.subject || config.subject,
               grade: Number(v.data.grade || config.grade),
               topics: v.data.topics || config.topics || [],

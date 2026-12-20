@@ -104,14 +104,12 @@ window.App.UI = (function () {
       }
 
       var html = '';
-      // Block 1: Progress
       html += '<div class="panel-block">' +
         '<div class="panel-block-title">Tiến độ tổng thể</div>' +
         '<div class="flex justify-between text-sm mb-2"><span>Đã hoàn thành</span><strong>' + learned + '/' + totalCount + ' (' + pct + '%)</strong></div>' +
         '<div class="progress-bar"><div class="progress-fill" style="width:' + pct + '%;"></div></div>' +
       '</div>';
 
-      // Block 2: Due flashcards
       html += '<div class="panel-block">' +
         '<div class="panel-block-title">Flashcard cần ôn</div>' +
         '<div class="flex items-center justify-between">' +
@@ -120,7 +118,6 @@ window.App.UI = (function () {
         '</div>' +
       '</div>';
 
-      // Block 3: Quick note for current topic or global
       var noteKey = currentTopic ? currentTopic.id : '__quick_note__';
       var noteLabel = currentTopic ? 'Ghi chú: ' + currentTopic.name : 'Ghi chú nhanh';
       html += '<div class="panel-block">' +
@@ -132,7 +129,6 @@ window.App.UI = (function () {
         '</div>' +
       '</div>';
 
-      // Block 4: Related topics
       if (currentTopic) {
         var rel = window.App.Knowledge.findRelatedTopics(currentTopic);
         if (rel.length) {
@@ -187,7 +183,6 @@ window.App.UI = (function () {
     var toggleRight = document.getElementById('toggleRightPanelBtn');
     var themeBtn = document.getElementById('themeToggleBtn');
 
-    // Restore sidebar & theme state
     var savedTheme = window.App.Storage.getTheme();
     window.App.Storage.setTheme(savedTheme);
     if (themeBtn) themeBtn.textContent = savedTheme === 'dark' ? '☀️' : '🌙';
@@ -233,15 +228,27 @@ window.App.UI = (function () {
       });
     }
 
+    // Collapsible TailAdmin sidebar groups
+    var groupToggles = document.querySelectorAll('[data-group-toggle]');
+    for (var g = 0; g < groupToggles.length; g++) {
+      groupToggles[g].addEventListener('click', function () {
+        var grp = this.parentNode;
+        if (grp) grp.classList.toggle('open');
+      });
+    }
+
     // Sidebar nav buttons
     var navItems = document.querySelectorAll('.nav-item[data-route]');
     for (var i = 0; i < navItems.length; i++) {
       navItems[i].addEventListener('click', function () {
         window.App.Router.navigate('#' + this.getAttribute('data-route'));
+        if (window.innerWidth <= 820 && sidebar) {
+          sidebar.classList.remove('mobile-open');
+          if (backdrop) backdrop.classList.remove('open');
+        }
       });
     }
 
-    // Apply reading font size
     var settings = window.App.Storage.getSettings();
     document.documentElement.style.setProperty('--reading-font-size', (settings.readingFontSize || 16) + 'px');
 

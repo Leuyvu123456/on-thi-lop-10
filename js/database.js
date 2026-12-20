@@ -5,16 +5,19 @@ window.App.DB = (function () {
   var dbInstance = null;
   var usingFallback = false;
   var STORES = [
-    'progress',     // key: topicId
-    'notes',        // key: topicId
-    'exams',        // key: examId
-    'attempts',     // key: attemptId
-    'flashcards',   // key: cardId
-    'mistakes',     // key: mistakeId
-    'chatHistory',  // key: threadId
-    'roadmap',      // key: itemId
+    'progress',        // key: topicId
+    'notes',           // key: topicId
+    'exams',           // key: examId
+    'attempts',        // key: attemptId
+    'flashcards',      // key: cardId
+    'mistakes',        // key: mistakeId
+    'chatHistory',     // key: threadId (legacy)
+    'roadmap',         // key: itemId
     'questionHistory', // key: historyId (cross-exam dedup)
-    'essayGrades'    // key: gradeId (rubric-based reports)
+    'essayGrades',     // key: gradeId (rubric-based reports)
+    'libraryDocs',     // key: docId (AI Knowledge Library documents + chunks)
+    'libraryFolders',  // key: folderId (AI Knowledge Library folders)
+    'aiThreads'        // key: threadId (Multi-thread AI Assistant history)
   ];
 
   function fallbackKey(storeName) {

@@ -40,6 +40,11 @@ window.App = window.App || {};
       window.App.Assistants.render();
     });
 
+    R.register('library', function () {
+      window.App.ExamEngine.stopTimer();
+      if (window.App.KnowledgeLibrary) window.App.KnowledgeLibrary.render();
+    });
+
     R.register('flashcards', function () {
       window.App.ExamEngine.stopTimer();
       window.App.Flashcards.render();

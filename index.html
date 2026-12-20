@@ -16,6 +16,10 @@
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
 
+  <!-- Optional PDF.js & mammoth.js CDN for client-side document parsing (graceful offline notice) -->
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+
   <!-- Local Stylesheets (relative paths only) -->
   <link rel="stylesheet" href="./css/reset.css">
   <link rel="stylesheet" href="./css/variables.css">
@@ -25,17 +29,18 @@
   <link rel="stylesheet" href="./css/dashboard.css">
   <link rel="stylesheet" href="./css/learning.css">
   <link rel="stylesheet" href="./css/examination.css">
+  <link rel="stylesheet" href="./css/library.css">
   <link rel="stylesheet" href="./css/responsive.css">
 </head>
 <body>
   <div class="app-shell">
     <div class="mobile-backdrop" id="mobileBackdrop"></div>
 
-    <!-- Left Sidebar -->
+    <!-- Left Sidebar (TailAdmin-inspired 6 Collapsible Groups) -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <div class="brand">
-          <img src="./assets/icons/logo.svg" alt="LOCAL AI LEARNING" style="width:36px;height:36px;border-radius:10px;flex-shrink:0;">
+          <img src="./assets/icons/logo.svg" alt="LOCAL AI LEARNING" style="width:34px;height:34px;border-radius:10px;flex-shrink:0;">
           <div class="brand-text">
             <span class="brand-name">LOCAL AI LEARNING</span>
             <span class="brand-sub">Ôn thi tuyển sinh lớp 10</span>
@@ -44,33 +49,101 @@
       </div>
 
       <nav class="sidebar-scroll">
-        <div class="nav-group">
-          <div class="nav-group-title">CHÍNH</div>
-          <button class="nav-item active" data-route="dashboard">
-            <span class="nav-icon">🏠</span><span class="nav-label">Dashboard</span>
+        <!-- 1. OVERVIEW -->
+        <div class="nav-group open">
+          <button type="button" class="nav-group-toggle" data-group-toggle>
+            <span>OVERVIEW</span><span class="nav-group-arrow">▾</span>
           </button>
-          <button class="nav-item" data-route="practice">
-            <span class="nav-icon">✨</span><span class="nav-label">Luyện đề AI</span>
+          <div class="nav-group-items">
+            <button class="nav-item active" data-route="dashboard">
+              <span class="nav-icon">🏠</span><span class="nav-label">Dashboard</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 2. LEARNING -->
+        <div class="nav-group open">
+          <button type="button" class="nav-group-toggle" data-group-toggle>
+            <span>LEARNING</span><span class="nav-group-arrow">▾</span>
           </button>
-          <button class="nav-item" data-route="speed-arena">
-            <span class="nav-icon">⚡</span><span class="nav-label">Đấu trường tốc độ</span>
+          <div class="nav-group-items">
+            <button class="nav-item" data-route="toan">
+              <span class="nav-icon">📐</span><span class="nav-label">Toán học (6–9)</span>
+            </button>
+            <button class="nav-item" data-route="van">
+              <span class="nav-icon">📖</span><span class="nav-label">Ngữ văn (6–9)</span>
+            </button>
+            <button class="nav-item" data-route="english">
+              <span class="nav-icon">🌐</span><span class="nav-label">Tiếng Anh (6–9)</span>
+            </button>
+            <button class="nav-item" data-route="khtn">
+              <span class="nav-icon">🔬</span><span class="nav-label">Khoa học tự nhiên</span>
+            </button>
+            <button class="nav-item" data-route="flashcards">
+              <span class="nav-icon">🗂</span><span class="nav-label">Flashcard</span>
+              <span class="nav-badge" id="flashcardDueBadge" style="display:none;">0</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 3. PRACTICE -->
+        <div class="nav-group open">
+          <button type="button" class="nav-group-toggle" data-group-toggle>
+            <span>PRACTICE</span><span class="nav-group-arrow">▾</span>
           </button>
-          <button class="nav-item" data-route="ai-assistant">
-            <span class="nav-icon">🤖</span><span class="nav-label">Trợ lý học tập</span>
+          <div class="nav-group-items">
+            <button class="nav-item" data-route="practice">
+              <span class="nav-icon">✨</span><span class="nav-label">Luyện đề AI</span>
+            </button>
+            <button class="nav-item" data-route="speed-arena">
+              <span class="nav-icon">⚡</span><span class="nav-label">Đấu trường tốc độ</span>
+            </button>
+            <button class="nav-item" data-route="mistakes">
+              <span class="nav-icon">📕</span><span class="nav-label">Sổ tay lỗi sai</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 4. AI CENTER -->
+        <div class="nav-group open">
+          <button type="button" class="nav-group-toggle" data-group-toggle>
+            <span>AI CENTER</span><span class="nav-group-arrow">▾</span>
           </button>
-          <button class="nav-item" data-route="flashcards">
-            <span class="nav-icon">🗂</span><span class="nav-label">Flashcard</span>
-            <span class="nav-badge" id="flashcardDueBadge" style="display:none;">0</span>
+          <div class="nav-group-items">
+            <button class="nav-item" data-route="ai-assistant">
+              <span class="nav-icon">🤖</span><span class="nav-label">Trợ lý AI Tutor</span>
+            </button>
+            <button class="nav-item" data-route="library">
+              <span class="nav-icon">📁</span><span class="nav-label">Thư viện tài liệu AI</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 5. ANALYTICS -->
+        <div class="nav-group open">
+          <button type="button" class="nav-group-toggle" data-group-toggle>
+            <span>ANALYTICS</span><span class="nav-group-arrow">▾</span>
           </button>
-          <button class="nav-item" data-route="mistakes">
-            <span class="nav-icon">📕</span><span class="nav-label">Sổ tay lỗi sai</span>
+          <div class="nav-group-items">
+            <button class="nav-item" data-route="statistics">
+              <span class="nav-icon">📊</span><span class="nav-label">Thống kê & Lộ trình</span>
+            </button>
+            <button class="nav-item" data-route="math-test">
+              <span class="nav-icon">√x</span><span class="nav-label">Kiểm thử công thức</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 6. SETTINGS -->
+        <div class="nav-group open">
+          <button type="button" class="nav-group-toggle" data-group-toggle>
+            <span>SETTINGS</span><span class="nav-group-arrow">▾</span>
           </button>
-          <button class="nav-item" data-route="statistics">
-            <span class="nav-icon">📊</span><span class="nav-label">Thống kê & Lộ trình</span>
-          </button>
-          <button class="nav-item" data-route="settings">
-            <span class="nav-icon">⚙️</span><span class="nav-label">Cài đặt</span>
-          </button>
+          <div class="nav-group-items">
+            <button class="nav-item" data-route="settings">
+              <span class="nav-icon">⚙️</span><span class="nav-label">Cài đặt & Backup</span>
+            </button>
+          </div>
         </div>
 
         <!-- Expandable Knowledge Tree -->
@@ -78,7 +151,7 @@
       </nav>
 
       <div class="sidebar-footer">
-        <span class="sidebar-footer-text">Offline-ready • v1.0</span>
+        <span class="sidebar-footer-text">Offline-ready • v2.0</span>
         <span class="badge badge-success" style="font-size:0.65rem;">Local</span>
       </div>
     </aside>
@@ -149,8 +222,9 @@
   <script src="./js/knowledge-khtn.js"></script>
   <script src="./js/knowledge-data.js"></script>
 
-  <!-- Local Search -->
+  <!-- Local Search & AI Knowledge Library (RAG) -->
   <script src="./js/search.js"></script>
+  <script src="./js/knowledge-library.js"></script>
 
   <!-- AI Engine -->
   <script src="./js/gemini.js"></script>

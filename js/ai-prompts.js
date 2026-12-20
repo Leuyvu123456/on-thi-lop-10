@@ -36,7 +36,7 @@ window.App.AIPrompts = {
     ].join('\n');
   },
 
-  buildExamGeneration: function (cfg, matrixCounts, avoidSummary) {
+  buildExamGeneration: function (cfg, matrixCounts, avoidSummary, ragContext) {
     var subj = window.App.Utils.getSubjectInfo(cfg.subject);
     var diffs = (cfg.difficulties || ['recognize', 'understand', 'apply', 'apply_high']).map(function (d) {
       return window.App.Config.DIFFICULTY_LABELS[d] || d;
@@ -67,6 +67,9 @@ window.App.AIPrompts = {
       '- Số lượng câu hỏi: ' + cfg.count,
       '- Thời gian dự kiến: ' + cfg.duration + ' phút',
       '- Hình thức câu hỏi: ' + types,
+      cfg.province ? ('- Định hướng địa phương: ' + cfg.province + ' (chỉ mô phỏng phong cách luyện tập GDPT 2018, KHÔNG tự bịa quy định chính thức của Sở GD&ĐT)') : '',
+      cfg.examYear ? ('- Năm tuyển sinh tham chiếu: ' + cfg.examYear) : '',
+      ragContext ? ('\nTÀI LIỆU THAM KHẢO TỪ THƯ VIỆN NGƯỜI DÙNG (hãy bám sát cấu trúc/dạng bài/kiến thức từ đoạn trích này):\n' + ragContext) : '',
       avoidSummary ? ('\nTRÁNH TRÙNG LẶP VỚI CÁC CÂU ĐÃ DÙNG GẦN ĐÂY (không chỉ đổi số liệu hay tên nhân vật!):\n' + avoidSummary) : '',
       '',
       'QUY ƯỚC CÔNG THỨC: Dùng delimiter LaTeX \\\\( ... \\\\) cho inline và \\\\[ ... \\\\] cho block (nhớ escape đúng dấu gạch chéo trong JSON!).',

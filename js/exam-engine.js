@@ -110,6 +110,30 @@ window.App.ExamEngine = (function () {
           '<div class="form-group"><label class="form-label">Thời gian làm bài (phút)</label>' +
             '<input type="number" class="form-input" id="exDuration" value="15" min="5" max="120"></div>' +
         '</div>' +
+        '<div class="grid grid-3">' +
+          '<div class="form-group"><label class="form-label">Tỉnh / Thành phố (định hướng mô phỏng)</label>' +
+            '<select class="form-select" id="exProvince">' +
+              '<option value="">Chuẩn chung GDPT 2018</option>' +
+              '<option value="TP. Hồ Chí Minh">TP. Hồ Chí Minh</option>' +
+              '<option value="Hà Nội">Hà Nội</option>' +
+              '<option value="Đà Nẵng">Đà Nẵng</option>' +
+              '<option value="Hải Phòng">Hải Phòng</option>' +
+              '<option value="Cần Thơ">Cần Thơ</option>' +
+              '<option value="Nghệ An">Nghệ An</option>' +
+              '<option value="Đồng Nai">Đồng Nai</option>' +
+            '</select></div>' +
+          '<div class="form-group"><label class="form-label">Năm tuyển sinh tham chiếu</label>' +
+            '<select class="form-select" id="exYear">' +
+              '<option value="2026">2026</option>' +
+              '<option value="2025">2025</option>' +
+              '<option value="2024">2024</option>' +
+            '</select></div>' +
+          '<div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:8px;">' +
+            '<label class="text-sm flex items-center gap-2" style="cursor:pointer;">' +
+              '<input type="checkbox" id="exUseRagDocs"> Bám sát tài liệu trong Thư viện AI (RAG)' +
+            '</label></div>' +
+        '</div>' +
+        '<div class="alert alert-info mb-3" style="font-size:0.78rem;padding:8px 12px;">Lưu ý: Đề do AI tạo là <strong>đề luyện tập mô phỏng</strong> theo GDPT 2018, không thay thế cấu trúc đề thi chính thức của Sở GD&amp;ĐT từng địa phương.</div>' +
         '<div class="form-group"><label class="form-label">Mức độ nhận thức</label>' +
           '<div class="flex flex-wrap gap-3 text-sm">' +
             '<label><input type="checkbox" class="ex-diff" value="recognize" checked> Nhận biết</label>' +
@@ -199,6 +223,9 @@ window.App.ExamEngine = (function () {
           grade: Number(document.getElementById('exGrade').value),
           count: Number(document.getElementById('exCount').value),
           duration: Number(document.getElementById('exDuration').value) || 15,
+          province: (document.getElementById('exProvince') || {}).value || '',
+          examYear: (document.getElementById('exYear') || {}).value || '',
+          useRagDocs: Boolean((document.getElementById('exUseRagDocs') || {}).checked),
           topics: rawTopics ? rawTopics.split(',').map(function (x) { return x.trim(); }).filter(Boolean) : [],
           difficulties: diffs,
           questionTypes: types

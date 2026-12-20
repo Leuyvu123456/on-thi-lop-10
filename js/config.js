@@ -4,10 +4,10 @@ window.App = window.App || {};
 window.App.Config = {
   APP_NAME: 'LOCAL AI LEARNING',
   APP_SUBTITLE: 'Ôn thi tuyển sinh lớp 10',
-  VERSION: '1.0.0',
-  BACKUP_SCHEMA_VERSION: 1,
+  VERSION: '2.0.0',
+  BACKUP_SCHEMA_VERSION: 2,
   DB_NAME: 'LocalAILearningDB_v1',
-  DB_VERSION: 2,
+  DB_VERSION: 3,
 
   LOCAL_KEYS: {
     THEME: 'lals_theme',
@@ -42,7 +42,7 @@ window.App.Config = {
       id: 'toan',
       name: 'Toán học',
       shortName: 'Toán',
-      color: '#5685F5',
+      color: '#465FFF',
       icon: '📐',
       grades: [6, 7, 8, 9],
       description: 'Số học, Đại số, Hình học, Thống kê & Xác suất lớp 6–9'
@@ -51,7 +51,7 @@ window.App.Config = {
       id: 'van',
       name: 'Ngữ văn',
       shortName: 'Ngữ văn',
-      color: '#A78BFA',
+      color: '#8B5CF6',
       icon: '📖',
       grades: [6, 7, 8, 9],
       description: 'Đọc hiểu thể loại, Thực hành tiếng Việt, Kỹ năng viết (GDPT 2018)'
@@ -60,7 +60,7 @@ window.App.Config = {
       id: 'english',
       name: 'Tiếng Anh',
       shortName: 'Tiếng Anh',
-      color: '#19B6A4',
+      color: '#10B981',
       icon: '🌐',
       grades: [6, 7, 8, 9],
       description: 'Ngữ âm, Trọng âm, Ngữ pháp cốt lõi, Từ vựng & Giao tiếp THCS'
