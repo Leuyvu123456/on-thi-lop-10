@@ -60,6 +60,11 @@ window.App = window.App || {};
       window.App.Statistics.render();
     });
 
+    R.register('quality-control', function () {
+      window.App.ExamEngine.stopTimer();
+      if (window.App.QualityControl) window.App.QualityControl.render();
+    });
+
     R.register('math-test', function () {
       window.App.ExamEngine.stopTimer();
       window.App.MathRenderer.renderTestPage();

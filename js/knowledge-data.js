@@ -4,28 +4,40 @@ window.App = window.App || {};
 window.App.Knowledge = (function () {
   var allTopics = [];
   var byId = {};
+  var originalById = {};
   var bySubject = {};
   var initialized = false;
 
   function init() {
     if (initialized) return;
     var src = window.App.KnowledgeData || {};
+    var patches = window.App.VerifiedContent || {};
     var subjects = ['toan', 'van', 'english', 'khtn'];
     allTopics = [];
     byId = {};
+    originalById = {};
     bySubject = {};
 
     for (var s = 0; s < subjects.length; s++) {
       var sid = subjects[s];
       var list = Array.isArray(src[sid]) ? src[sid] : [];
-      bySubject[sid] = list;
+      var mergedList = [];
       for (var i = 0; i < list.length; i++) {
-        var t = list[i];
-        allTopics.push(t);
-        byId[t.id] = t;
+        var orig = list[i];
+        originalById[orig.id] = orig;
+        var merged = patches[orig.id] ? Object.assign({}, orig, patches[orig.id]) : orig;
+        mergedList.push(merged);
+        allTopics.push(merged);
+        byId[merged.id] = merged;
       }
+      bySubject[sid] = mergedList;
     }
     initialized = true;
+  }
+
+  function getOriginalById(id) {
+    init();
+    return originalById[id] || null;
   }
 
   function getAll() {
@@ -121,6 +133,7 @@ window.App.Knowledge = (function () {
     init: init,
     getAll: getAll,
     getById: getById,
+    getOriginalById: getOriginalById,
     getBySubject: getBySubject,
     getBySubjectAndGrade: getBySubjectAndGrade,
     getGroupedByCategory: getGroupedByCategory,

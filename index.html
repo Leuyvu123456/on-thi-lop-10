@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LOCAL AI LEARNING – Luyện thi tuyển sinh lớp 10</title>
-  <link rel="icon" type="image/svg+xml" href="./assets/icons/logo.svg?v=2.1">
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/logo.svg?v=3.1">
 
   <!-- Optional online fonts (with full local system font fallbacks) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,18 +20,18 @@
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
 
-  <!-- Local Stylesheets (relative paths + cache-busting ?v=2.1) -->
-  <link rel="stylesheet" href="./css/reset.css?v=2.1">
-  <link rel="stylesheet" href="./css/variables.css?v=2.1">
-  <link rel="stylesheet" href="./css/themes.css?v=2.1">
-  <link rel="stylesheet" href="./css/layout.css?v=2.1">
-  <link rel="stylesheet" href="./css/components.css?v=2.1">
-  <link rel="stylesheet" href="./css/dashboard.css?v=2.1">
-  <link rel="stylesheet" href="./css/learning.css?v=2.1">
-  <link rel="stylesheet" href="./css/examination.css?v=2.1">
-  <link rel="stylesheet" href="./css/library.css?v=2.1">
-  <link rel="stylesheet" href="./css/floating-chat.css?v=2.1">
-  <link rel="stylesheet" href="./css/responsive.css?v=2.1">
+  <!-- Local Stylesheets (relative paths + cache-busting ?v=3.1) -->
+  <link rel="stylesheet" href="./css/reset.css?v=3.1">
+  <link rel="stylesheet" href="./css/variables.css?v=3.1">
+  <link rel="stylesheet" href="./css/themes.css?v=3.1">
+  <link rel="stylesheet" href="./css/layout.css?v=3.1">
+  <link rel="stylesheet" href="./css/components.css?v=3.1">
+  <link rel="stylesheet" href="./css/dashboard.css?v=3.1">
+  <link rel="stylesheet" href="./css/learning.css?v=3.1">
+  <link rel="stylesheet" href="./css/examination.css?v=3.1">
+  <link rel="stylesheet" href="./css/library.css?v=3.1">
+  <link rel="stylesheet" href="./css/floating-chat.css?v=3.1">
+  <link rel="stylesheet" href="./css/responsive.css?v=3.1">
 </head>
 <body>
   <div class="app-shell">
@@ -41,7 +41,7 @@
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <div class="brand">
-          <img src="./assets/icons/logo.svg?v=2.1" alt="LOCAL AI LEARNING" style="width:34px;height:34px;border-radius:10px;flex-shrink:0;">
+          <img src="./assets/icons/logo.svg?v=3.1" alt="LOCAL AI LEARNING" style="width:34px;height:34px;border-radius:10px;flex-shrink:0;">
           <div class="brand-text">
             <span class="brand-name">LOCAL AI LEARNING</span>
             <span class="brand-sub">Ôn thi tuyển sinh lớp 10</span>
@@ -132,6 +132,9 @@
             <button class="nav-item" data-route="statistics">
               <span class="nav-icon">📊</span><span class="nav-label">Thống kê & Lộ trình</span>
             </button>
+            <button class="nav-item" data-route="quality-control">
+              <span class="nav-icon">🛡️</span><span class="nav-label">Kiểm định nội dung</span>
+            </button>
             <button class="nav-item" data-route="math-test">
               <span class="nav-icon">√x</span><span class="nav-label">Kiểm thử công thức</span>
             </button>
@@ -155,7 +158,7 @@
       </nav>
 
       <div class="sidebar-footer">
-        <span class="sidebar-footer-text">Offline-ready • v2.1</span>
+        <span class="sidebar-footer-text">Offline-ready • v2.9</span>
         <span class="badge badge-success" style="font-size:0.65rem;">Local</span>
       </div>
     </aside>
@@ -211,51 +214,74 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
 
-  <!-- Classic Script Tags in Strict Dependency Order (NO ES Modules, cache-busting ?v=2.1) -->
-  <script src="./js/config.js?v=2.1"></script>
-  <script src="./js/math-renderer.js?v=2.1"></script>
-  <script src="./js/utils.js?v=2.1"></script>
-  <script src="./js/database.js?v=2.1"></script>
-  <script src="./js/storage.js?v=2.1"></script>
-  <script src="./js/router.js?v=2.1"></script>
+  <!-- Classic Script Tags in Strict Dependency Order (NO ES Modules, cache-busting ?v=3.1) -->
+  <script src="./js/config.js?v=3.1"></script>
+  <script src="./js/math-renderer.js?v=3.1"></script>
+  <script src="./js/utils.js?v=3.1"></script>
+  <script src="./js/database.js?v=3.1"></script>
+  <script src="./js/storage.js?v=3.1"></script>
+  <script src="./js/router.js?v=3.1"></script>
 
   <!-- Complete Embedded Knowledge Base (392 topics, GDPT 2018) -->
-  <script src="./js/knowledge-toan.js?v=2.1"></script>
-  <script src="./js/knowledge-van.js?v=2.1"></script>
-  <script src="./js/knowledge-english.js?v=2.1"></script>
-  <script src="./js/knowledge-khtn.js?v=2.1"></script>
-  <script src="./js/knowledge-data.js?v=2.1"></script>
+  <script src="./js/knowledge-toan.js?v=3.1"></script>
+  <script src="./js/knowledge-van.js?v=3.1"></script>
+  <script src="./js/knowledge-english.js?v=3.1"></script>
+  <script src="./js/knowledge-khtn.js?v=3.1"></script>
+  <script src="./js/verified-content-toan9.js?v=3.1"></script>
+  <script src="./js/verified-content-toan9-dai-so.js?v=3.1"></script>
+  <script src="./js/verified-content-toan9-hinh-hoc.js?v=3.1"></script>
+  <script src="./js/verified-content-van9.js?v=3.1"></script>
+  <script src="./js/verified-content-english9-a.js?v=3.1"></script>
+  <script src="./js/verified-content-english9-b.js?v=3.1"></script>
+  <script src="./js/verified-content-khtn9-vat-li.js?v=3.1"></script>
+  <script src="./js/verified-content-khtn9-hoa-hoc.js?v=3.1"></script>
+  <script src="./js/verified-content-khtn9-sinh-hoc.js?v=3.1"></script>
+  <script src="./js/verified-content-toan8.js?v=3.1"></script>
+  <script src="./js/verified-content-van8.js?v=3.1"></script>
+  <script src="./js/verified-content-english8.js?v=3.1"></script>
+  <script src="./js/verified-content-khtn8-vatli-sinh.js?v=3.1"></script>
+  <script src="./js/verified-content-khtn8-hoa.js?v=3.1"></script>
+  <script src="./js/verified-content-toan7.js?v=3.1"></script>
+  <script src="./js/verified-content-van7.js?v=3.1"></script>
+  <script src="./js/verified-content-english7.js?v=3.1"></script>
+  <script src="./js/verified-content-khtn7.js?v=3.1"></script>
+  <script src="./js/verified-content-toan6.js?v=3.1"></script>
+  <script src="./js/verified-content-van6.js?v=3.1"></script>
+  <script src="./js/verified-content-english6.js?v=3.1"></script>
+  <script src="./js/verified-content-khtn6.js?v=3.1"></script>
+  <script src="./js/knowledge-data.js?v=3.1"></script>
+  <script src="./js/quality-control.js?v=3.1"></script>
 
   <!-- Local Search & AI Knowledge Library (RAG) -->
-  <script src="./js/search.js?v=2.1"></script>
-  <script src="./js/knowledge-library.js?v=2.1"></script>
+  <script src="./js/search.js?v=3.1"></script>
+  <script src="./js/knowledge-library.js?v=3.1"></script>
 
   <!-- AI Engine -->
-  <script src="./js/gemini.js?v=2.1"></script>
-  <script src="./js/ai-prompts.js?v=2.1"></script>
-  <script src="./js/question-deduplicator.js?v=2.1"></script>
-  <script src="./js/difficulty-analyzer.js?v=2.1"></script>
-  <script src="./js/question-validator.js?v=2.1"></script>
-  <script src="./js/question-generator.js?v=2.1"></script>
+  <script src="./js/gemini.js?v=3.1"></script>
+  <script src="./js/ai-prompts.js?v=3.1"></script>
+  <script src="./js/question-deduplicator.js?v=3.1"></script>
+  <script src="./js/difficulty-analyzer.js?v=3.1"></script>
+  <script src="./js/question-validator.js?v=3.1"></script>
+  <script src="./js/question-generator.js?v=3.1"></script>
 
   <!-- Feature Modules -->
-  <script src="./js/pomodoro.js?v=2.1"></script>
-  <script src="./js/ui.js?v=2.1"></script>
-  <script src="./js/floating-chat.js?v=2.1"></script>
-  <script src="./js/user-guide.js?v=2.1"></script>
-  <script src="./js/dashboard.js?v=2.1"></script>
-  <script src="./js/learning.js?v=2.1"></script>
-  <script src="./js/grading-rubrics.js?v=2.1"></script>
-  <script src="./js/essay-grader.js?v=2.1"></script>
-  <script src="./js/grading.js?v=2.1"></script>
-  <script src="./js/exam-engine.js?v=2.1"></script>
-  <script src="./js/flashcards-seed.js?v=2.1"></script>
-  <script src="./js/flashcards.js?v=2.1"></script>
-  <script src="./js/mistake-book.js?v=2.1"></script>
-  <script src="./js/statistics.js?v=2.1"></script>
-  <script src="./js/assistants.js?v=2.1"></script>
-  <script src="./js/export-import.js?v=2.1"></script>
-  <script src="./js/settings.js?v=2.1"></script>
-  <script src="./js/app.js?v=2.1"></script>
+  <script src="./js/pomodoro.js?v=3.1"></script>
+  <script src="./js/ui.js?v=3.1"></script>
+  <script src="./js/floating-chat.js?v=3.1"></script>
+  <script src="./js/user-guide.js?v=3.1"></script>
+  <script src="./js/dashboard.js?v=3.1"></script>
+  <script src="./js/learning.js?v=3.1"></script>
+  <script src="./js/grading-rubrics.js?v=3.1"></script>
+  <script src="./js/essay-grader.js?v=3.1"></script>
+  <script src="./js/grading.js?v=3.1"></script>
+  <script src="./js/exam-engine.js?v=3.1"></script>
+  <script src="./js/flashcards-seed.js?v=3.1"></script>
+  <script src="./js/flashcards.js?v=3.1"></script>
+  <script src="./js/mistake-book.js?v=3.1"></script>
+  <script src="./js/statistics.js?v=3.1"></script>
+  <script src="./js/assistants.js?v=3.1"></script>
+  <script src="./js/export-import.js?v=3.1"></script>
+  <script src="./js/settings.js?v=3.1"></script>
+  <script src="./js/app.js?v=3.1"></script>
 </body>
 </html>

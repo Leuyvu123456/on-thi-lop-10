@@ -132,6 +132,9 @@ window.App.Learning = (function () {
           '<div class="flex items-center gap-2">' +
             '<span class="badge badge-primary">' + subj.icon + ' ' + Utils.escapeHtml(subj.shortName) + ' · Lớp ' + topic.grade + '</span>' +
             (topic.isExamFocus ? '<span class="badge badge-accent">★ Trọng tâm thi lớp 10</span>' : '') +
+            (topic.verificationStatus === 'VERIFIED'
+              ? '<span class="badge badge-success">✓ Đã kiểm định</span>'
+              : '<span class="badge badge-warning">⚠ Cần kiểm định / Nội dung mẫu</span>') +
             (isMastered ? '<span class="badge badge-success">✓ Đã học</span>' : '') +
           '</div>' +
           '<div class="flex items-center gap-2">' +
@@ -168,6 +171,21 @@ window.App.Learning = (function () {
         '<div class="formula-box" style="border-left-color:var(--color-secondary);white-space:pre-line;">' + Utils.escapeHtml(topic.example.solution) + '</div>' +
       '</div>' +
       '<div class="theory-section"><div class="theory-section-title">5. Phương pháp giải bài tập</div>' + renderList(topic.method) + '</div>' +
+      (Array.isArray(topic.exercises) && topic.exercises.length
+        ? '<div class="theory-section"><div class="theory-section-title">5b. Bài tập tự luyện có đáp án</div>' +
+            topic.exercises.map(function (ex, idx) {
+              return '<div class="panel-soft mb-2"><div class="text-sm"><strong>Bài ' + (idx + 1) + ':</strong> ' + Utils.escapeHtml(ex.prompt) + '</div>' +
+                '<div class="text-xs text-secondary mt-1"><strong>Đáp án:</strong> ' + Utils.escapeHtml(ex.answer) + '</div></div>';
+            }).join('') +
+          '</div>'
+        : '') +
+      (Array.isArray(topic.references) && topic.references.length
+        ? '<div class="theory-section"><div class="theory-section-title">Nguồn tham khảo &amp; Phạm vi chương trình</div>' +
+            (topic.curriculumNote ? '<p class="text-sm text-secondary mb-2">' + Utils.escapeHtml(topic.curriculumNote) + '</p>' : '') +
+            (topic.textbookName ? '<p class="text-xs text-muted mb-1"><strong>Sách:</strong> ' + Utils.escapeHtml(topic.textbookName) + (topic.chapter ? ' — ' + Utils.escapeHtml(topic.chapter) : '') + '</p>' : '') +
+            renderList(topic.references) +
+          '</div>'
+        : '') +
       '<div class="grid grid-2 mb-3">' +
         '<div class="theory-section" style="margin-bottom:0;"><div class="theory-section-title" style="color:var(--color-error);">6. Lỗi sai phổ biến</div>' + renderList(topic.commonErrors) + '</div>' +
         '<div class="theory-section" style="margin-bottom:0;"><div class="theory-section-title" style="color:var(--color-warning);">7. Bẫy thường gặp trong đề thi</div><div class="trap-box">' + renderList(topic.examTraps) + '</div></div>' +
