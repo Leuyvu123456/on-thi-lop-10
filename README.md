@@ -1,65 +1,92 @@
-# LOCAL AI LEARNING SYSTEM – Luyện thi tuyển sinh lớp 10 (v2.0)
+<div align="center">
 
-Ứng dụng web tĩnh chạy hoàn toàn cục bộ trên máy tính cá nhân (*HTML5 + CSS3 + Vanilla JS ES5/ES6*, **không** backend, **không** Node.js, **không** build tool, **không** ES Modules).
+# 🚀 LOCAL AI LEARNING SYSTEM — v2.0
 
-> **Điểm mới nổi bật ở v2.0:** Nâng cấp toàn diện giao diện **Dashboard**, tối ưu **Accessibility (khả năng tiếp cận)**, cải thiện trải nghiệm học tập đa thiết bị và mở rộng hệ thống AI hỗ trợ ôn thi tuyển sinh lớp 10 TPHCM.
+**Hệ thống luyện thi tuyển sinh lớp 10 cục bộ thông minh tích hợp Gemini AI**
+
+*HTML5 • CSS3 • Vanilla JS ES5/ES6 — Không backend • Không Node.js • Không build tool • Không ES Modules*
+
+![Version](https://img.shields.io/badge/version-v2.0-7c3aed?style=for-the-badge)
+![Status](https://img.shields.io/badge/status-active-10b981?style=for-the-badge)
+![Offline First](https://img.shields.io/badge/offline--first-IndexedDB%20%2B%20localStorage-0ea5e9?style=for-the-badge)
+![AI Engine](https://img.shields.io/badge/AI-Gemini%20API-f59e0b?style=for-the-badge)
+![License](https://img.shields.io/badge/deploy-GitHub%20Pages-ec4899?style=for-the-badge)
+
+</div>
+
+> ✨ **Điểm bùng nổ ở v2.0:** Giao diện **Dashboard thực tế** lột xác, chuẩn **Accessibility (ARIA + bàn phím)**, chuyển **Dark/Light Mode** mượt mà, đồng bộ phiên bản `v2.0` và nâng cấp luồng chấm/sửa bài bằng **Gemini AI**.
 
 ---
 
-## Điểm mới trong phiên bản v2.0 (Changelog)
+## 🧭 Mục lục nhanh
 
-- **Cải tiến Dashboard & Accessibility:** Cập nhật hệ thống stylesheet mới (`css/`), tối ưu độ tương phản màu sắc, điều hướng bằng bàn phím, hỗ trợ thuộc tính ARIA cho trình đọc màn hình và tối ưu hiển thị trên màn hình nhỏ.
-- **Tối ưu hiệu năng & Trải nghiệm học:** Cải thiện tốc độ render nội dung `lazy-rendered`, tối ưu chuyển đổi chế độ **Dark/Light Mode** mượt mà và nhất quán trên mọi khu vực.
-- **Cập nhật phiên bản & Cấu trúc tài liệu:** Đồng bộ hệ thống đánh số phiên bản `v2.0` giữa `README.md`, `index.html` và các module JavaScript.
-- **Nâng cấp luồng tương tác AI & Tự luyện:** Tối ưu prompt chấm bài Ngữ văn theo rubric, sửa câu Tiếng Anh 6 bước, cải thiện độ ổn định khi xử lý phản hồi JSON từ Gemini API và quản lý bộ nhớ cục bộ (`IndexedDB` / `localStorage`).
+- [✨ Có gì mới ở v2.0?](#-có-gì-mới-ở-v20)
+- [⚡ Khởi chạy trong 30 giây](#-khởi-chạy-trong-30-giây)
+- [🔑 Kết nối Gemini API Key](#-kết- nối-gemini-api-key)
+- [💾 Sao lưu, khôi phục & dọn dẹp dữ liệu](#-sao-lưu-khôi-phục--dọn-dẹp-dữ-liệu)
+- [🧩 Kho tính năng v2.0](#-kho-tính-năng-v20)
+- [⚠️ Giới hạn & cơ chế fallback](#️-giới-hạn--cơ-chế-fallback)
+- [🌐 Deploy miễn phí lên GitHub Pages](#-deploy-miễn-phí-lên-github-pages)
 
 ---
 
-## 1. Cách chạy ứng dụng
+## ✨ Có gì mới ở v2.0?
 
-- **Cách 1 (Mở trực tiếp):** Giải nén thư mục `LOCAL-AI-LEARNING/`, sau đó nhấp đúp vào `index.html` để mở bằng trình duyệt (`file://`).
-- **Cách 2 (VS Code Live Server):** Mở thư mục trong VS Code và chạy *Live Server* (`http://127.0.0.1:...`).
-- **Cách 3 (GitHub Pages):** Truy cập trực tiếp phiên bản web đã triển khai qua GitHub Pages (xem mục 6).
-- **Lưu ý:** Trình duyệt tách biệt dữ liệu `IndexedDB` / `localStorage` giữa giao thức `file://`, Live Server và GitHub Pages. Hãy dùng chức năng **Export Backup (JSON)** khi chuyển đổi môi trường.
+| Hạng mục | Nâng cấp nổi bật |
+| :--- | :--- |
+| 🎨 **Dashboard & A11y** | Stylesheet mới (`css/`), tăng độ tương phản, điều hướng bàn phím, ARIA cho screen reader, tối ưu màn hình nhỏ |
+| ⚡ **Hiệu năng & Theme** | Tối ưu `lazy-rendered`, chuyển **Dark/Light Mode** đồng bộ toàn bộ khu vực |
+| 🏷️ **Đồng bộ v2.0** | Thống nhất phiên bản `v2.0` giữa `README.md`, `index.html` và các module JS |
+| 🤖 **AI & Tự luyện** | Tinh chỉnh rubric chấm Ngữ văn, sửa câu Tiếng Anh 6 bước, parse JSON Gemini ổn định hơn |
 
-## 2. Cấu hình Gemini API Key
+---
 
-1. Vào mục **Cài đặt** trên thanh bên trái.
-2. Nhập Gemini API Key của bạn (tạo tại [Google AI Studio](https://aistudio.google.com/)).
-3. Bấm **Tải danh sách model từ API** hoặc nhập tên model thủ công.
-4. Bấm **Kiểm tra kết nối** để xác nhận.
-5. **Lưu ý bảo mật:** API Key lưu trong `localStorage` chỉ phù hợp sử dụng cá nhân trên thiết bị đáng tin cậy. Không có cách bảo mật API Key tuyệt đối khi gọi trực tiếp từ frontend. Hệ thống **không** hardcode Key, **không** log Key ra Console, **không** đưa Key vào prompt và **không** xuất Key vào file backup JSON.
+## ⚡ Khởi chạy trong 30 giây
 
-## 3. Sao lưu & Khôi phục dữ liệu
+| Cách chạy | Thao tác | Phù hợp khi |
+| :--- | :--- | :--- |
+| **1. Mở trực tiếp** | Giải nén `LOCAL-AI-LEARNING/` → nhấp đúp `index.html` (`file://`) | Dùng nhanh cá nhân |
+| **2. Live Server** | Mở bằng VS Code Live Server (`http://127.0.0.1:...`) | Dev & test giao diện |
+| **3. GitHub Pages** | Mở link Pages đã xuất bản (xem mục 7) | Học mọi lúc, mọi nơi |
 
-- **Export Backup:** Vào *Cài đặt → Quản lý dữ liệu → Export Backup (JSON)*. File sao lưu chứa tiến độ học, bộ đề đã tạo, kết quả, flashcard, sổ tay lỗi sai, ghi chú và lịch sử trò chuyện (mặc định không chứa API Key).
-- **Import Backup:** Chọn file `.json` đã sao lưu, hệ thống kiểm tra định dạng/phiên bản/số lượng bản ghi rồi cho phép **Hợp nhất (Merge)** hoặc **Thay thế toàn bộ**.
-- **Xóa dữ liệu:** Yêu cầu xác nhận 2 bước (nhập chữ `XOA`) để tránh bấm nhầm.
+> 💡 **Lưu ý cô lập dữ liệu:** `IndexedDB` và `localStorage` tách biệt giữa `file://`, Live Server và GitHub Pages. Nhớ **Export Backup (JSON)** trước khi đổi môi trường.
 
-## 4. Các chức năng đã hoàn thiện
+---
 
-- **Kho kiến thức đầy đủ 392 chuyên đề (GDPT 2018, lớp 6–9):** Toán (112), Ngữ văn (85), Tiếng Anh (52, gồm 12 chủ điểm từ vựng THCS), KHTN (143: Vật lí, Hóa học, Sinh học).
-- **Giao diện 3 vùng chuẩn Accessibility:** Sidebar thu gọn + Cây kiến thức, Main Content `lazy-rendered`, Right Panel ẩn/hiện (tiến độ, flashcard đến hạn, ghi chú nhanh, kiến thức liên quan). Dark/Light Mode lưu bền vững.
-- **Global Search (`Ctrl + K`):** Tìm kiếm tiếng Việt có dấu và không dấu 100% offline.
-- **Dashboard thực tế (v2.0):** Không dùng số liệu giả; đếm ngược ngày thi tùy chỉnh, 4 thẻ môn học, biểu đồ SVG từ dữ liệu thực, bản đồ kiến thức tương tác (Mastery Map).
-- **Khu vực học lý thuyết chuẩn sư phạm:** 14 mục cấu trúc thống nhất, chỉnh cỡ chữ, 9 nút chức năng, câu hỏi tự kiểm tra nhanh, KaTeX + fallback offline.
-- **Gemini AI Engine:** Sinh đề 2 giai đoạn (Giai đoạn A tạo đề + đáp án chuẩn + lời giải + rubric; Giai đoạn B kiểm định độc lập), kiểm tra JSON 4 lớp (không `eval()`), không lộ đáp án khi làm bài, chấm deterministic bằng JavaScript.
-- **Đấu trường tốc độ (Offline):** Luyện nhanh tính điểm chuỗi trực tiếp từ kho câu hỏi tự kiểm tra.
-- **Flashcard & Spaced Repetition**, **Sổ tay lỗi sai thông minh**, **Thống kê & Lộ trình cá nhân**, **Trợ lý Ngữ văn AI** (chấm bài theo rubric + tải file `.txt`), **Trợ lý Tiếng Anh AI** (sửa câu 6 bước).
+## 🔑 Kết nối Gemini API Key
 
-## 5. Giới hạn hiện tại
+1. Mở **Cài đặt** ở thanh bên trái.
+2. Dán API Key tạo từ [Google AI Studio](https://aistudio.google.com/).
+3. Nhấn **Tải danh sách model từ API** (hoặc tự nhập tên model).
+4. Nhấn **Kiểm tra kết nối**.
 
-- Chưa tích hợp đọc file PDF/DOCX trực tiếp phía trình duyệt (hiện hỗ trợ nhập văn bản trực tiếp và tải file `.txt` cho chấm bài Ngữ văn).
-- Các chuyên đề nền tảng đã có đầy đủ cấu trúc 14 mục chuẩn; người dùng có thể bấm **AI giải thích sâu** hoặc **AI chỉ ra bẫy thi** để mở rộng ví dụ chuyên sâu cho từng bài học.
-- Việc lưu trữ dữ liệu trên `file://` phụ thuộc vào chính sách trình duyệt; nếu trình duyệt chặn `IndexedDB`, ứng dụng tự chuyển sang chế độ fallback `localStorage`.
+> 🛡️ **Cam kết bảo mật phía client:** API Key lưu ở `localStorage` để dùng cá nhân. Hệ thống **không** hardcode Key, **không** log ra Console, **không** nhét vào prompt và **không** xuất ra file backup JSON.
 
-## 6. Đưa ứng dụng lên GitHub Pages (Miễn phí)
+---
 
-Dự án đã có sẵn file `.nojekyll`, logo SVG (`./assets/icons/logo.svg`) và dùng 100% đường dẫn tương đối (`./...`), nên chạy ngay trên GitHub Pages:
+## 💾 Sao lưu, khôi phục & dọn dẹp dữ liệu
 
-1. Tạo một repository mới trên GitHub (ví dụ `on-thi-lop-10`), chọn **Public** (hoặc Private nếu dùng gói Pro).
-2. Tải toàn bộ *nội dung bên trong* thư mục `LOCAL-AI-LEARNING/` lên nhánh `main` (đảm bảo `index.html` và `.nojekyll` nằm ngay ở thư mục gốc của repo).
-3. Vào **Settings → Pages → Build and deployment**:
-   - **Source:** Deploy from a branch
-   - **Branch:** `main` / `/ (root)` → nhấn **Save**.
-4. Sau khoảng 1 phút, trang web sẽ hoạt động tại `https://<ten-github>.github.io/<ten-repo>/`.
+- 📦 **Export Backup:** *Cài đặt → Quản lý dữ liệu → Export Backup (JSON)* — lưu tiến độ, đề thi, điểm số, flashcard, sổ tay lỗi sai, ghi chú và lịch sử chat (mặc định **không** kèm API Key).
+- 📥 **Import Backup:** Kiểm tra schema/phiên bản/số bản ghi trước khi chọn **Hợp nhất (Merge)** hoặc **Thay thế toàn bộ**.
+- 🗑️ **Xóa dữ liệu:** Bắt buộc xác nhận 2 bước (gõ `XOA`).
+
+---
+
+## 🧩 Kho tính năng v2.0
+
+- 📚 **392 chuyên đề GDPT 2018 (lớp 6–9):** Toán (`112`), Ngữ văn (`85`), Tiếng Anh (`52`, gồm 12 chủ điểm từ vựng THCS), KHTN (`143`: Vật lí, Hóa học, Sinh học).
+- 🏛️ **Layout 3 vùng chuẩn A11y:** Sidebar cây kiến thức + Main `lazy-rendered` + Right Panel (tiến độ, flashcard tới hạn, ghi chú nhanh, bài liên quan), lưu Dark/Light Mode bền vững.
+- 🔎 **Global Search (`Ctrl + K`):** Tìm tiếng Việt có dấu & không dấu hoàn toàn offline.
+- 📊 **Dashboard thực tế (v2.0):** Đếm ngược ngày thi, 4 thẻ môn, biểu đồ SVG từ dữ liệu thật, **Mastery Map** tương tác.
+- 📖 **Học lý thuyết 14 mục chuẩn:** Chỉnh cỡ chữ, 9 nút chức năng, trắc nghiệm nhanh, **KaTeX** + fallback offline.
+- 🧠 **Gemini AI Engine:** Sinh đề 2 giai đoạn (tạo đề + kiểm định độc lập), validate JSON 4 lớp (không `eval()`), giấu đáp án khi làm bài, chấm deterministic bằng JS.
+- 🔥 **Đấu trường tốc độ (Offline):** Luyện phản xạ tính điểm chuỗi từ kho câu hỏi tự kiểm tra.
+- 🃏 **Flashcard SRS**, 📓 **Sổ tay lỗi sai**, 📈 **Lộ trình cá nhân**, ✍️ **Trợ lý Ngữ văn AI** (rubric + xuất `.txt`), 🗣️ **Trợ lý Tiếng Anh AI** (6 bước).
+
+---
+
+## ⚠️ Giới hạn & cơ chế fallback
+
+- 📄 Chưa đọc trực tiếp file PDF/DOCX trên trình duyệt (hỗ trợ dán văn bản và tải `.txt` cho Ngữ văn).
+- 🧩 Các bài nền tảng đã đủ 14 mục; cần ví dụ nâng cao có thể bấm **AI giải thích sâu** hoặc **AI chỉ ra bẫy thi**.
+- 🗄️ Trên `file://`, nếu trình duyệt chặn `IndexedDB`, hệ thống tự fallback sang `localStorage`.
