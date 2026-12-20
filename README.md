@@ -26,7 +26,6 @@
 - [💾 Sao lưu, khôi phục & dọn dẹp dữ liệu](#-sao-lưu-khôi-phục--dọn-dẹp-dữ-liệu)
 - [🧩 Kho tính năng v2.0](#-kho-tính-năng-v20)
 - [⚠️ Giới hạn & cơ chế fallback](#️-giới-hạn--cơ-chế-fallback)
-- [🌐 Deploy miễn phí lên GitHub Pages](#-deploy-miễn-phí-lên-github-pages)
 
 ---
 
