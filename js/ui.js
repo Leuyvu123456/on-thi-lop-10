@@ -104,6 +104,15 @@ window.App.UI = (function () {
       }
 
       var html = '';
+      html += '<div class="panel-block" style="border-color:rgba(70,95,255,0.4);background:rgba(70,95,255,0.08);">' +
+        '<div class="panel-block-title" style="color:var(--text-primary);">Hỏi đáp nhanh cùng AI</div>' +
+        '<div class="text-xs text-secondary mb-2">Mở khung chat nổi ngay tại trang này để hỏi công thức, lời giải hoặc tài liệu RAG.</div>' +
+        '<div class="flex gap-2">' +
+          '<button class="btn btn-sm btn-primary" id="rpOpenFloatingChat" style="flex:1;">💬 Hỏi đáp với AI</button>' +
+          '<button class="btn btn-sm btn-secondary" id="rpOpenGuide" title="Hướng dẫn sử dụng">❓</button>' +
+        '</div>' +
+      '</div>';
+
       html += '<div class="panel-block">' +
         '<div class="panel-block-title">Tiến độ tổng thể</div>' +
         '<div class="flex justify-between text-sm mb-2"><span>Đã hoàn thành</span><strong>' + learned + '/' + totalCount + ' (' + pct + '%)</strong></div>' +
@@ -145,6 +154,14 @@ window.App.UI = (function () {
 
       panel.innerHTML = html;
 
+      var chatBtn = document.getElementById('rpOpenFloatingChat');
+      if (chatBtn) chatBtn.addEventListener('click', function () {
+        if (window.App.FloatingChat) window.App.FloatingChat.open();
+      });
+      var guideBtn = document.getElementById('rpOpenGuide');
+      if (guideBtn) guideBtn.addEventListener('click', function () {
+        window.App.Router.navigate('#guide');
+      });
       var fcBtn = document.getElementById('rpGoFlashcards');
       if (fcBtn) fcBtn.addEventListener('click', function () { window.App.Router.navigate('#flashcards'); });
 

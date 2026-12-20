@@ -65,6 +65,11 @@ window.App = window.App || {};
       window.App.MathRenderer.renderTestPage();
     });
 
+    R.register('guide', function () {
+      window.App.ExamEngine.stopTimer();
+      if (window.App.UserGuide) window.App.UserGuide.render();
+    });
+
     R.register('settings', function () {
       window.App.ExamEngine.stopTimer();
       window.App.Settings.render();
@@ -77,6 +82,7 @@ window.App = window.App || {};
       window.App.UI.initChrome();
       window.App.Search.init();
       if (window.App.Pomodoro) window.App.Pomodoro.init();
+      if (window.App.FloatingChat) window.App.FloatingChat.init();
       registerRoutes();
       window.App.Router.init();
     });
