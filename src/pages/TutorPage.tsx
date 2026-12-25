@@ -17,6 +17,7 @@ import { useApp } from '../context/AppContext';
 import { SubjectId, WrongNote } from '../types/knowledge';
 import {
   GeminiClientError,
+  StreamTruncationReason,
   TUTOR_SMART_CHIPS,
   TutorMessage,
   WrongQuestionContext,
@@ -46,6 +47,17 @@ const STARTER_PROMPTS: Record<SubjectId, string[]> = {
 interface ChatEntry extends TutorMessage {
   id: string;
   subject: SubjectId;
+  truncated?: boolean;
+  truncationReason?: StreamTruncationReason;
+  truncationNote?: string;
+  sourceQuestion?: string;
+}
+
+function getTruncationMessage(reason?: StreamTruncationReason, custom?: string): string {
+  if (custom) return custom;
+  if (reason === 'MAX_TOKENS') return 'Phản hồi tạm dừng do đạt giới hạn độ dài.';
+  if (reason === 'WATCHDOG_TIMEOUT') return 'Kết nối AI bị chững quá 5 giây nên đã tạm dừng.';
+  return 'Phản hồi bị ngắt giữa chừng do lỗi kết nối mạng.';
 }
 
 function noteToContext(note: WrongNote): WrongQuestionContext {
@@ -84,6 +96,7 @@ export function TutorPage() {
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -131,6 +144,7 @@ export function TutorPage() {
       role: 'assistant',
       content: '',
       subject: targetSubject,
+      sourceQuestion: cleaned,
     };
 
     // Sliding window: tối đa 6 tin nhắn gần nhất gửi đi
@@ -139,13 +153,14 @@ export function TutorPage() {
     setDraft('');
     setError(null);
     setLoading(true);
+    setStreamingMsgId(assistantId);
 
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const finalReply = await askTutorAIStream({
+      const result = await askTutorAIStream({
         apiKey: settings.geminiApiKey,
         subject: targetSubject,
         history: historyWindow,
@@ -154,22 +169,63 @@ export function TutorPage() {
         wrongQuestionContext: activeWrong ? noteToContext(activeWrong) : null,
         onChunk: (_delta, accumulated) => {
           setMessages((prev) =>
-            prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: accumulated,
+                    truncated: false,
+                    truncationReason: undefined,
+                    truncationNote: undefined,
+                  }
+                : m
+            )
           );
         },
         signal: controller.signal,
       });
 
       setMessages((prev) =>
-        prev.map((m) => (m.id === assistantId ? { ...m, content: finalReply } : m))
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                content: result.text,
+                truncated: result.truncated,
+                truncationReason: result.truncationReason,
+                truncationNote: result.truncated
+                  ? getTruncationMessage(result.truncationReason, result.errorMessage)
+                  : undefined,
+              }
+            : m
+        )
       );
       recordStudyActivity();
     } catch (err) {
-      // Nếu chưa stream ra ký tự nào -> gỡ bong bóng rỗng
-      setMessages((prev) =>
-        prev.filter((m) => !(m.id === assistantId && !m.content.trim()))
-      );
-      if (!controller.signal.aborted) {
+      let hadContent = false;
+      setMessages((prev) => {
+        const target = prev.find((m) => m.id === assistantId);
+        hadContent = Boolean(target?.content.trim());
+        if (!hadContent) {
+          return prev.filter((m) => m.id !== assistantId);
+        }
+        return prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                truncated: !controller.signal.aborted,
+                truncationReason: !controller.signal.aborted ? 'NETWORK' : undefined,
+                truncationNote: !controller.signal.aborted
+                  ? getTruncationMessage(
+                      'NETWORK',
+                      err instanceof GeminiClientError ? err.message : undefined
+                    )
+                  : undefined,
+              }
+            : m
+        );
+      });
+      if (!controller.signal.aborted && !hadContent) {
         if (err instanceof GeminiClientError) {
           setError(err.message);
         } else {
@@ -178,9 +234,102 @@ export function TutorPage() {
       }
     } finally {
       if (abortRef.current === controller) {
-        setLoading(false);
         abortRef.current = null;
       }
+      setStreamingMsgId(null);
+      setLoading(false);
+    }
+  };
+
+  const handleContinueReply = async (entry: ChatEntry, idx: number) => {
+    if (loading || !hasApiKey) return;
+
+    const prevUser =
+      entry.sourceQuestion ??
+      [...messages.slice(0, idx)].reverse().find((m) => m.role === 'user')?.content ??
+      'Tiếp tục giải thích câu hỏi trước đó.';
+
+    const historyWindow = messages
+      .slice(Math.max(0, idx - 6), idx)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    setError(null);
+    setLoading(true);
+    setStreamingMsgId(entry.id);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === entry.id
+          ? {
+              ...m,
+              truncated: false,
+              truncationReason: undefined,
+              truncationNote: undefined,
+            }
+          : m
+      )
+    );
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      const result = await askTutorAIStream({
+        apiKey: settings.geminiApiKey,
+        subject: entry.subject,
+        history: historyWindow,
+        question: prevUser,
+        lessonContext: activeLessonContext,
+        wrongQuestionContext: selectedWrongNote ? noteToContext(selectedWrongNote) : null,
+        continueFrom: entry.content,
+        onChunk: (_delta, accumulated) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === entry.id ? { ...m, content: accumulated } : m))
+          );
+        },
+        signal: controller.signal,
+      });
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === entry.id
+            ? {
+                ...m,
+                content: result.text,
+                truncated: result.truncated,
+                truncationReason: result.truncationReason,
+                truncationNote: result.truncated
+                  ? getTruncationMessage(result.truncationReason, result.errorMessage)
+                  : undefined,
+              }
+            : m
+        )
+      );
+      recordStudyActivity();
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === entry.id
+              ? {
+                  ...m,
+                  truncated: true,
+                  truncationReason: 'NETWORK',
+                  truncationNote: getTruncationMessage(
+                    'NETWORK',
+                    err instanceof GeminiClientError ? err.message : undefined
+                  ),
+                }
+              : m
+          )
+        );
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      setStreamingMsgId(null);
+      setLoading(false);
     }
   };
 
@@ -208,6 +357,7 @@ export function TutorPage() {
     abortRef.current?.abort();
     setMessages([]);
     setError(null);
+    setStreamingMsgId(null);
     setLoading(false);
   };
 
@@ -368,8 +518,7 @@ export function TutorPage() {
             </div>
           ) : (
             messages.map((msg, idx) => {
-              const isStreamingThis =
-                loading && msg.role === 'assistant' && idx === messages.length - 1;
+              const isStreamingThis = loading && streamingMsgId === msg.id;
               return (
                 <div
                   key={msg.id}
@@ -407,6 +556,23 @@ export function TutorPage() {
                           <div className="inline-flex items-center gap-2 text-sm text-[#4B5563] dark:text-[#94A3B8]">
                             <Loader2 className="w-4 h-4 animate-spin text-[#4F46E5]" />
                             <span>Gia sư đang phản hồi...</span>
+                          </div>
+                        )}
+                        {msg.truncated && !isStreamingThis && (
+                          <div className="pt-2 border-t border-amber-200/70 dark:border-amber-500/25 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+                            <span className="inline-flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                              <span>{msg.truncationNote ?? getTruncationMessage(msg.truncationReason)}</span>
+                            </span>
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() => void handleContinueReply(msg, idx)}
+                              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              <span>Tiếp tục trả lời</span>
+                            </button>
                           </div>
                         )}
                       </>

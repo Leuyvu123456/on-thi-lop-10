@@ -76,8 +76,67 @@ function tightenInlineMathSpaces(math: string): string {
   return math.trim();
 }
 
-function normalizeMathDelimiters(raw: string, isStreaming: boolean): string {
-  if (!raw) return '';
+interface SplitMathResult {
+  safeMarkdown: string;
+  pendingText: string;
+}
+
+function findUnclosedMathStart(text: string): number {
+  const candidates: number[] = [];
+
+  // 1. Kiểm tra cặp $$ đang mở dở (chưa đóng)
+  const doubleDollarMatches: number[] = [];
+  for (let i = 0; i < text.length - 1; i += 1) {
+    if (text[i] === '\\' && text[i + 1] === '$') {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '$' && text[i + 1] === '$') {
+      doubleDollarMatches.push(i);
+      i += 1;
+    }
+  }
+  if (doubleDollarMatches.length % 2 === 1) {
+    candidates.push(doubleDollarMatches[doubleDollarMatches.length - 1]);
+  }
+
+  // 2. Kiểm tra \[ chưa có \] đóng lại
+  const lastOpenBracket = text.lastIndexOf('\\[');
+  if (lastOpenBracket !== -1 && text.indexOf('\\]', lastOpenBracket + 2) === -1) {
+    candidates.push(lastOpenBracket);
+  }
+
+  // 3. Kiểm tra \( chưa có \) đóng lại
+  const lastOpenParen = text.lastIndexOf('\\(');
+  if (lastOpenParen !== -1 && text.indexOf('\\)', lastOpenParen + 2) === -1) {
+    candidates.push(lastOpenParen);
+  }
+
+  // 4. Kiểm tra dấu $ đơn lẻ (bỏ qua \$ và $$)
+  const singleDollarPositions: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\\' && text[i + 1] === '$') {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '$' && text[i + 1] === '$') {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '$') {
+      singleDollarPositions.push(i);
+    }
+  }
+  if (singleDollarPositions.length % 2 === 1) {
+    candidates.push(singleDollarPositions[singleDollarPositions.length - 1]);
+  }
+
+  if (candidates.length === 0) return -1;
+  return Math.min(...candidates);
+}
+
+function splitMathForStreaming(raw: string, isStreaming: boolean): SplitMathResult {
+  if (!raw) return { safeMarkdown: '', pendingText: '' };
 
   // 1. Protect fenced code blocks and inline code spans before touching LaTeX/math delimiters
   const codePlaceholders: string[] = [];
@@ -92,19 +151,19 @@ function normalizeMathDelimiters(raw: string, isStreaming: boolean): string {
   // 2. Repair escaped LaTeX commands and broken control characters from JSON / AI output
   text = repairEscapedLatex(text);
 
-  // 3. Convert display math \[ ... \] (including multiline) -> $$ ... $$
+  // 3. Convert completed display math \[ ... \] (including multiline) -> $$ ... $$
   text = text.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner: string) => {
     const cleaned = inner.trim();
     return cleaned ? `\n$$\n${cleaned}\n$$\n` : '';
   });
 
-  // 4. Convert inline math \( ... \) -> $ ... $
+  // 4. Convert completed inline math \( ... \) -> $ ... $
   text = text.replace(/\\\(([\s\S]*?)\\\)/g, (_, inner: string) => {
     const cleaned = tightenInlineMathSpaces(inner);
     return cleaned ? `$${cleaned}$` : '';
   });
 
-  // 5. Trim accidental inner whitespace inside single $ ... $ while keeping $$ ... $$ intact
+  // 5. Isolate completed display $$ ... $$ blocks so we never split inside them
   const displayPlaceholders: string[] = [];
   text = text.replace(/\$\$([\s\S]*?)\$\$/g, (_, inner: string) => {
     const cleaned = inner.trim();
@@ -113,7 +172,18 @@ function normalizeMathDelimiters(raw: string, isStreaming: boolean): string {
     return token;
   });
 
-  // Fix inline $ ... $ spacing so remark-math always parses it before remark-gfm touches _ or *
+  // 6. While streaming, isolate any trailing unclosed math segment ($$, $, \[, \() as plain text
+  //    so KaTeX never receives half-typed LaTeX that could freeze Chrome
+  let pendingText = '';
+  if (isStreaming) {
+    const unclosedStart = findUnclosedMathStart(text);
+    if (unclosedStart !== -1) {
+      pendingText = text.slice(unclosedStart);
+      text = text.slice(0, unclosedStart);
+    }
+  }
+
+  // 7. Fix inline $ ... $ spacing so remark-math always parses it before remark-gfm touches _ or *
   text = text.replace(/(?<!\\)\$([^$\n]+?)(?<!\\)\$/g, (full, inner: string) => {
     // Preserve clear currency like "$50 and $100" when there are no math tokens
     if (/^\d+(?:[.,]\d+)?\s+(?:and|or|đến|và|đồng|USD)\b/i.test(inner)) {
@@ -124,40 +194,25 @@ function normalizeMathDelimiters(raw: string, isStreaming: boolean): string {
     return `$${cleaned}$`;
   });
 
-  // 6. While streaming, safely close or strip an unclosed trailing math delimiter so layout never flickers
-  if (isStreaming) {
-    const displayCount = (text.match(/\$\$/g) ?? []).length;
-    if (displayCount % 2 === 1) {
-      text = `${text}\n$$`;
-    } else {
-      const unescapedSingles = text.match(/(?<!\\)\$(?!\$)/g) ?? [];
-      if (unescapedSingles.length % 2 === 1) {
-        const lastIdx = text.lastIndexOf('$');
-        const trailing = text.slice(lastIdx + 1);
-        if (trailing.trim().length > 0 && !trailing.includes('\n\n')) {
-          text = `${text.slice(0, lastIdx)}$${trailing.trim()}$`;
-        } else {
-          text = text.slice(0, lastIdx);
-        }
-      }
-    }
-  }
+  const restorePlaceholders = (input: string): string => {
+    let restored = input.replace(/\uE000DISP_(\d+)\uE001/g, (_, idx: string) => {
+      return displayPlaceholders[Number(idx)] ?? '';
+    });
+    restored = restored.replace(/\uE000CODE_(\d+)\uE001/g, (_, idx: string) => {
+      return codePlaceholders[Number(idx)] ?? '';
+    });
+    return restored;
+  };
 
-  // 7. Restore display math blocks
-  text = text.replace(/\uE000DISP_(\d+)\uE001/g, (_, idx: string) => {
-    return displayPlaceholders[Number(idx)] ?? '';
-  });
-
-  // 8. Restore code blocks / inline code spans
-  text = text.replace(/\uE000CODE_(\d+)\uE001/g, (_, idx: string) => {
-    return codePlaceholders[Number(idx)] ?? '';
-  });
-
-  return text;
+  return {
+    safeMarkdown: restorePlaceholders(text),
+    pendingText: restorePlaceholders(pendingText),
+  };
 }
 
 export function preprocessMathMarkdown(raw: string, isStreaming = false): string {
-  return normalizeMathDelimiters(raw, isStreaming);
+  const { safeMarkdown, pendingText } = splitMathForStreaming(raw, isStreaming);
+  return pendingText ? `${safeMarkdown}${pendingText}` : safeMarkdown;
 }
 
 function useThrottledValue<T>(value: T, active: boolean, intervalMs: number): T {
@@ -219,20 +274,27 @@ export const MathMarkdown = memo(function MathMarkdown({
 }: MathMarkdownProps) {
   const effectiveContent = useThrottledValue(content, isStreaming, STREAM_THROTTLE_MS);
 
-  const normalized = useMemo(
-    () => normalizeMathDelimiters(effectiveContent, isStreaming),
+  const { safeMarkdown, pendingText } = useMemo(
+    () => splitMathForStreaming(effectiveContent, isStreaming),
     [effectiveContent, isStreaming]
   );
 
-  if (!normalized) return null;
+  if (!safeMarkdown && !pendingText) return null;
 
   return (
     <div
       className={`text-sm sm:text-[15px] leading-relaxed text-[#1F2937] dark:text-[#E2E8F0] space-y-2.5 break-words [&_strong]:font-semibold [&_strong]:text-[#111827] dark:[&_strong]:text-white [&_em]:italic [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-1 [&_code]:font-mono [&_code]:text-[0.88em] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded-md [&_code]:bg-[#F1F5F9] dark:[&_code]:bg-white/10 [&_code]:text-[#0F172A] dark:[&_code]:text-[#E2E8F0] [&_pre]:overflow-x-auto [&_pre]:p-3 [&_pre]:rounded-xl [&_pre]:bg-[#F1F5F9] dark:[&_pre]:bg-[#0B0F19] [&_table]:w-full [&_table]:border-collapse [&_th]:text-left [&_th]:font-semibold [&_th]:p-2 [&_th]:border [&_th]:border-[#E5E7EB] dark:[&_th]:border-white/10 [&_td]:p-2 [&_td]:border [&_td]:border-[#E5E7EB] dark:[&_td]:border-white/10 [&_h1]:text-lg [&_h1]:font-bold [&_h2]:text-base [&_h2]:font-bold [&_h3]:text-sm [&_h3]:font-semibold [&_.katex-display]:overflow-x-auto [&_.katex-display]:overflow-y-hidden [&_.katex-display]:max-w-full [&_.katex-display]:py-1 ${className}`}
     >
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}>
-        {normalized}
-      </ReactMarkdown>
+      {safeMarkdown && (
+        <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}>
+          {safeMarkdown}
+        </ReactMarkdown>
+      )}
+      {pendingText && (
+        <span className="inline whitespace-pre-wrap text-[#4B5563] dark:text-[#94A3B8] font-mono text-[0.9em]">
+          {pendingText}
+        </span>
+      )}
     </div>
   );
 });

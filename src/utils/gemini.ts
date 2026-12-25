@@ -25,6 +25,8 @@ export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const REQUEST_TIMEOUT_MS = 12000;
+const STREAM_WATCHDOG_MS = 5000;
+const DEFAULT_CHAT_MAX_OUTPUT_TOKENS = 8192;
 const MAX_CHAT_HISTORY_MESSAGES = 6;
 const FALLBACK_STATUS_CODES = new Set([400, 404, 429, 500, 502, 503, 504]);
 
@@ -170,6 +172,17 @@ export interface TutorMessage {
   content: string;
 }
 
+export type StreamTruncationReason = 'MAX_TOKENS' | 'NETWORK' | 'WATCHDOG_TIMEOUT';
+
+export interface TutorStreamResult {
+  text: string;
+  modelUsed: string;
+  finishReason?: string;
+  truncated: boolean;
+  truncationReason?: StreamTruncationReason;
+  errorMessage?: string;
+}
+
 export interface WrongQuestionContext {
   question: string;
   chosenAnswer?: string;
@@ -232,17 +245,59 @@ function extractOutputText(data: GeminiGenerateResponse, skipThoughts = true): s
   return '';
 }
 
-function extractStreamDelta(data: GeminiGenerateResponse): string {
-  const parts = data.candidates?.[0]?.content?.parts;
-  if (!Array.isArray(parts)) return '';
+function extractStreamDelta(data: GeminiGenerateResponse | null | undefined): string {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) {
+    const fallbackText = (data as { text?: unknown } | null | undefined)?.text;
+    return typeof fallbackText === 'string' ? fallbackText : '';
+  }
   let out = '';
   for (const part of parts) {
-    if (part.thought) continue;
-    if (typeof part.text === 'string' && part.text.length > 0) {
-      out += part.text;
+    if (part?.thought) continue;
+    const chunkText = part?.text ?? '';
+    if (typeof chunkText === 'string' && chunkText.length > 0) {
+      out += chunkText;
     }
   }
   return out;
+}
+
+function extractFinishReason(data: GeminiGenerateResponse | null | undefined): string | undefined {
+  const reason = data?.candidates?.[0]?.finishReason;
+  return typeof reason === 'string' && reason.trim().length > 0 ? reason.trim() : undefined;
+}
+
+/**
+ * Nối mạch văn bản khi tiếp tục trả lời (tự động failover hoặc người dùng bấm "Tiếp tục trả lời"),
+ * tránh lặp lại phần đuôi trùng khớp giữa 2 lượt gọi.
+ */
+export function mergeContinuationText(existing: string, continuation: string): string {
+  if (!existing) return continuation;
+  if (!continuation) return existing;
+
+  const maxOverlap = Math.min(120, existing.length, continuation.length);
+  for (let len = maxOverlap; len >= 12; len -= 1) {
+    if (existing.endsWith(continuation.slice(0, len))) {
+      return existing + continuation.slice(len);
+    }
+  }
+
+  const needsSpace =
+    !/[\s\n]$/.test(existing) &&
+    !/^[\s\n.,;:!?)}\]]/.test(continuation);
+  return needsSpace ? `${existing} ${continuation}` : `${existing}${continuation}`;
+}
+
+function buildContinuationPrompt(originalInput: string, partialText: string): string {
+  const tail = partialText.length > 2200 ? partialText.slice(-2200) : partialText;
+  return `${originalInput}
+
+[YÊU CẦU NỐI TIẾP MẠCH TRẢ LỜI]
+Phần trả lời trước đã bị ngắt giữa chừng ngay sau đoạn dưới đây:
+"""
+${tail}
+"""
+Hãy tiếp tục viết CHÍNH XÁC từ ngay sau ký tự cuối cùng của đoạn trên cho đến khi hoàn tất. KHÔNG lặp lại nội dung đã viết, KHÔNG chào hỏi lại, giữ nguyên cấu trúc Markdown/KaTeX.`;
 }
 
 function isInvalidKeyError(status: number, message?: string): boolean {
@@ -362,7 +417,7 @@ function buildRequestBody(params: {
   const generationConfig: Record<string, unknown> = {
     temperature: params.temperature ?? (isGemma ? 0.45 : params.jsonSchema ? 0.25 : 0.45),
     topP: 0.9,
-    maxOutputTokens: params.maxOutputTokens ?? 4096,
+    maxOutputTokens: params.maxOutputTokens ?? DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
   };
 
   if (isGemma) {
@@ -533,6 +588,25 @@ async function requestSingleModel(params: {
   }
 }
 
+interface SingleStreamOutcome {
+  text: string;
+  finishReason?: string;
+  truncated: boolean;
+  truncationReason?: StreamTruncationReason;
+}
+
+class StreamStallError extends GeminiClientError {
+  constructor(
+    message: string,
+    status: number,
+    public readonly partialText: string,
+    public readonly reason: 'WATCHDOG_TIMEOUT' | 'NETWORK'
+  ) {
+    super(message, status);
+    this.name = 'StreamStallError';
+  }
+}
+
 async function streamSingleModel(params: {
   model: string;
   apiKey: string;
@@ -544,7 +618,7 @@ async function streamSingleModel(params: {
   includeThinkingConfig?: boolean;
   onChunk: (delta: string, accumulated: string) => void;
   signal?: AbortSignal;
-}): Promise<string> {
+}): Promise<SingleStreamOutcome> {
   const linked = createLinkedAbort(params.signal, REQUEST_TIMEOUT_MS);
   if (params.signal?.aborted) {
     linked.cleanup();
@@ -553,6 +627,27 @@ async function streamSingleModel(params: {
 
   let accumulated = '';
   let receivedFirstChunk = false;
+  let finishReason: string | undefined;
+  let streamDone = false;
+  let watchdogTimer: number | null = null;
+  let watchdogTimedOut = false;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+  const clearWatchdog = () => {
+    if (watchdogTimer !== null) {
+      window.clearTimeout(watchdogTimer);
+      watchdogTimer = null;
+    }
+  };
+
+  const resetWatchdog = () => {
+    clearWatchdog();
+    watchdogTimer = window.setTimeout(() => {
+      watchdogTimedOut = true;
+      void reader?.cancel().catch(() => undefined);
+      linked.controller.abort();
+    }, STREAM_WATCHDOG_MS);
+  };
 
   try {
     const body = buildRequestBody({
@@ -560,7 +655,7 @@ async function streamSingleModel(params: {
       input: params.input,
       systemInstruction: params.systemInstruction,
       temperature: params.temperature,
-      maxOutputTokens: params.maxOutputTokens,
+      maxOutputTokens: params.maxOutputTokens ?? DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
       thinkingLevel: params.thinkingLevel,
       includeThinkingConfig: params.includeThinkingConfig,
     });
@@ -582,6 +677,7 @@ async function streamSingleModel(params: {
         !isGemma3Model(params.model) &&
         /thinking/i.test(serverMsg ?? '')
       ) {
+        clearWatchdog();
         linked.cleanup();
         return streamSingleModel({
           ...params,
@@ -595,7 +691,7 @@ async function streamSingleModel(params: {
       throw new GeminiClientError('Trình duyệt không hỗ trợ đọc luồng phản hồi.', 502);
     }
 
-    const reader = response.body.getReader();
+    reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let sseBuffer = '';
 
@@ -605,25 +701,35 @@ async function streamSingleModel(params: {
       const payload = trimmed.slice(5).trim();
       if (!payload || payload === '[DONE]') return;
       try {
-        const parsed = JSON.parse(payload) as GeminiGenerateResponse;
-        const delta = extractStreamDelta(parsed);
-        if (delta) {
-          if (!receivedFirstChunk) {
-            receivedFirstChunk = true;
-            // Đã có token đầu tiên -> tắt bộ đếm timeout TTFB 12s để stream dài không bị ngắt giữa chừng
-            linked.clearTimeout();
-          }
-          accumulated += delta;
-          params.onChunk(delta, accumulated);
+        const parsed = JSON.parse(payload) as GeminiGenerateResponse & { text?: string };
+        const chunkReason = extractFinishReason(parsed);
+        if (chunkReason) {
+          finishReason = chunkReason;
         }
+        const delta = extractStreamDelta(parsed) || (parsed?.text ?? '');
+        if (!delta) return;
+
+        if (!receivedFirstChunk) {
+          receivedFirstChunk = true;
+          linked.clearTimeout();
+        }
+        // Reset Watchdog 5 giây mỗi khi có ký tự mới
+        resetWatchdog();
+        accumulated += delta;
+        params.onChunk(delta, accumulated);
       } catch {
-        // Bỏ qua chunk SSE không hoàn chỉnh
+        // Bỏ qua chunk SSE lỗi/chưa hoàn chỉnh để không làm đứt luồng
       }
     };
 
+    // Chuyển sang Watchdog 5s ngay khi đã mở được stream sau header phản hồi
     while (true) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        streamDone = true;
+        break;
+      }
+      if (!value || value.byteLength === 0) continue;
       sseBuffer += decoder.decode(value, { stream: true });
       const lines = sseBuffer.split(/\r?\n/);
       sseBuffer = lines.pop() ?? '';
@@ -643,30 +749,67 @@ async function streamSingleModel(params: {
       throw new GeminiClientError('AI chưa trả về nội dung.', 502);
     }
 
-    return accumulated.trim();
+    const hitMaxTokens = finishReason === 'MAX_TOKENS';
+    return {
+      text: accumulated,
+      finishReason,
+      truncated: hitMaxTokens,
+      truncationReason: hitMaxTokens ? 'MAX_TOKENS' : undefined,
+    };
   } catch (err) {
     if (err instanceof GeminiClientError) {
-      // Nếu đã nhận một phần nội dung rồi bị ngắt do user dừng, giữ lại phần đã stream
       if (receivedFirstChunk && params.signal?.aborted) {
-        return accumulated;
+        return {
+          text: accumulated,
+          finishReason,
+          truncated: false,
+        };
       }
       throw err;
     }
+
+    if (watchdogTimedOut) {
+      throw new StreamStallError(
+        `Model ${params.model} bị đứng luồng quá 5 giây.`,
+        504,
+        accumulated,
+        'WATCHDOG_TIMEOUT'
+      );
+    }
+
     if (linked.didTimeout()) {
       throw new GeminiClientError(`Model ${params.model} quá thời gian chờ (>12s).`, 504);
     }
+
     if (params.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
-      if (receivedFirstChunk) return accumulated;
+      if (receivedFirstChunk) {
+        return {
+          text: accumulated,
+          finishReason,
+          truncated: false,
+        };
+      }
       throw new GeminiClientError('Đã hủy yêu cầu AI.');
     }
+
     if (receivedFirstChunk) {
-      return accumulated;
+      throw new StreamStallError(
+        err instanceof Error ? `Kết nối bị ngắt giữa chừng: ${err.message}` : 'Kết nối mạng bị gián đoạn.',
+        503,
+        accumulated,
+        'NETWORK'
+      );
     }
+
     throw new GeminiClientError(
       err instanceof Error ? `Lỗi kết nối mạng: ${err.message}` : 'Không thể kết nối tới Gemini API.',
       503
     );
   } finally {
+    clearWatchdog();
+    if (!streamDone && reader) {
+      void reader.cancel().catch(() => undefined);
+    }
     linked.cleanup();
   }
 }
@@ -755,9 +898,10 @@ async function streamWithFallback(params: {
   temperature?: number;
   maxOutputTokens?: number;
   thinkingLevel?: ThinkingLevel;
+  continueFrom?: string;
   onChunk: (delta: string, accumulated: string) => void;
   signal?: AbortSignal;
-}): Promise<{ text: string; modelUsed: string }> {
+}): Promise<TutorStreamResult> {
   const key = params.apiKey.trim();
   if (!key) {
     throw new GeminiClientError(
@@ -765,41 +909,98 @@ async function streamWithFallback(params: {
     );
   }
 
+  let accumulatedAll = params.continueFrom ?? '';
   let lastError: GeminiClientError | null = null;
   let quotaError: GeminiClientError | null = null;
+  let lastModelUsed: string = MODEL_FALLBACK_CHAIN[0];
+  let lastStallReason: StreamTruncationReason = 'NETWORK';
 
   for (let i = 0; i < MODEL_FALLBACK_CHAIN.length; i += 1) {
     const model = MODEL_FALLBACK_CHAIN[i];
     if (params.signal?.aborted) {
+      if (accumulatedAll.trim()) {
+        return {
+          text: accumulatedAll,
+          modelUsed: lastModelUsed,
+          truncated: false,
+        };
+      }
       throw new GeminiClientError('Đã hủy yêu cầu AI.');
     }
 
-    let emittedAny = false;
+    const baseBeforeAttempt = accumulatedAll;
+    const effectiveInput = baseBeforeAttempt.trim()
+      ? buildContinuationPrompt(params.input, baseBeforeAttempt)
+      : params.input;
+
     try {
-      const text = await streamSingleModel({
+      const outcome = await streamSingleModel({
         model,
         apiKey: key,
-        input: params.input,
+        input: effectiveInput,
         systemInstruction: params.systemInstruction,
         temperature: params.temperature,
-        maxOutputTokens: params.maxOutputTokens,
+        maxOutputTokens: params.maxOutputTokens ?? DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
         thinkingLevel: params.thinkingLevel,
-        onChunk: (delta, accumulated) => {
-          emittedAny = true;
-          params.onChunk(delta, accumulated);
+        onChunk: (delta, attemptAccumulated) => {
+          lastModelUsed = model;
+          const merged = baseBeforeAttempt
+            ? mergeContinuationText(baseBeforeAttempt, attemptAccumulated)
+            : attemptAccumulated;
+          accumulatedAll = merged;
+          params.onChunk(delta, merged);
         },
         signal: params.signal,
       });
-      return { text, modelUsed: model };
+
+      const finalMerged = baseBeforeAttempt
+        ? mergeContinuationText(baseBeforeAttempt, outcome.text)
+        : outcome.text;
+      accumulatedAll = finalMerged;
+      lastModelUsed = model;
+
+      return {
+        text: finalMerged,
+        modelUsed: model,
+        finishReason: outcome.finishReason,
+        truncated: outcome.truncated,
+        truncationReason: outcome.truncationReason,
+      };
     } catch (err) {
+      if (err instanceof StreamStallError) {
+        lastError = err;
+        lastStallReason = err.reason;
+        lastModelUsed = model;
+        if (err.partialText) {
+          accumulatedAll = baseBeforeAttempt
+            ? mergeContinuationText(baseBeforeAttempt, err.partialText)
+            : err.partialText;
+        }
+        if (params.signal?.aborted) {
+          return {
+            text: accumulatedAll,
+            modelUsed: lastModelUsed,
+            truncated: false,
+          };
+        }
+        // Watchdog 5s hoặc đứt luồng giữa chừng -> tự động chuyển model kế tiếp để nối tiếp mạch trả lời
+        continue;
+      }
+
       const geminiErr =
         err instanceof GeminiClientError
           ? err
           : new GeminiClientError('Không thể kết nối tới mô hình AI.', 503);
       lastError = geminiErr;
 
-      // Nếu đã stream ra chữ hoặc người dùng chủ động bấm Dừng thì dừng luôn, không trộn chữ giữa 2 model
-      if (emittedAny || params.signal?.aborted) {
+      if (params.signal?.aborted) {
+        if (accumulatedAll.trim()) {
+          return {
+            text: accumulatedAll,
+            modelUsed: lastModelUsed,
+            truncated: false,
+          };
+        }
         throw geminiErr;
       }
 
@@ -808,6 +1009,15 @@ async function streamWithFallback(params: {
       }
 
       if (geminiErr.status && isInvalidKeyError(geminiErr.status, geminiErr.message)) {
+        if (accumulatedAll.trim()) {
+          return {
+            text: accumulatedAll,
+            modelUsed: lastModelUsed,
+            truncated: true,
+            truncationReason: 'NETWORK',
+            errorMessage: geminiErr.message,
+          };
+        }
         throw geminiErr;
       }
 
@@ -815,8 +1025,30 @@ async function streamWithFallback(params: {
         continue;
       }
 
+      if (accumulatedAll.trim()) {
+        return {
+          text: accumulatedAll,
+          modelUsed: lastModelUsed,
+          truncated: true,
+          truncationReason: 'NETWORK',
+          errorMessage: geminiErr.message,
+        };
+      }
       throw geminiErr;
     }
+  }
+
+  // Nếu đã nhận được một phần nội dung trước khi hết danh sách fallback -> giữ nguyên text và báo truncated để user bấm "Tiếp tục trả lời"
+  if (accumulatedAll.trim() && accumulatedAll !== (params.continueFrom ?? '')) {
+    return {
+      text: accumulatedAll,
+      modelUsed: lastModelUsed,
+      truncated: true,
+      truncationReason: lastStallReason,
+      errorMessage:
+        (quotaError ?? lastError)?.message ??
+        'Phản hồi tạm dừng do kết nối AI chập chờn.',
+    };
   }
 
   throw (
@@ -860,8 +1092,8 @@ function detectTutorThinkingLevel(
       lower
     );
 
-  if (isEssayGrading || isHardMath) return 'medium';
-  if (hasWrongContext) return 'low';
+  // Giữ thinkingLevel ở mức low / minimal để ưu tiên tốc độ phản hồi và tránh tiêu tốn token ngầm
+  if (isEssayGrading || isHardMath || hasWrongContext) return 'low';
   return 'minimal';
 }
 
@@ -917,7 +1149,7 @@ Công thức Toán/Lý/Hóa dùng $...$. Điền đủ các trường JSON, self
         systemInstruction:
           'Giáo viên cốt cán THCS Việt Nam. Trả JSON súc tích, chính xác tuyệt đối, tiếng Việt tự nhiên.',
         thinkingLevel: 'low',
-        maxOutputTokens: 3200,
+        maxOutputTokens: DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
         jsonSchema: {
           type: 'object',
           properties: {
@@ -1322,7 +1554,8 @@ function buildTutorInput(params: {
 }
 
 /**
- * Streaming Gia sư AI (< 0.8s TTFT với thinkingLevel tối thiểu cho chat ngắn).
+ * Streaming Gia sư AI (< 0.8s TTFT với thinkingLevel tối thiểu/thấp & maxOutputTokens 8192).
+ * Tự động kích hoạt Watchdog 5s & fallback model khi đứng luồng; trả về metadata finishReason/truncated.
  */
 export async function askTutorAIStream(params: {
   apiKey: string;
@@ -1332,9 +1565,10 @@ export async function askTutorAIStream(params: {
   lessonContext?: NormalizedTopic | null;
   wrongQuestionContext?: WrongQuestionContext | null;
   thinkingLevel?: ThinkingLevel;
+  continueFrom?: string;
   onChunk: (delta: string, accumulated: string) => void;
   signal?: AbortSignal;
-}): Promise<string> {
+}): Promise<TutorStreamResult> {
   const subjectName = SUBJECTS[params.subject].name;
   const input = buildTutorInput(params);
   const thinkingLevel =
@@ -1345,17 +1579,17 @@ export async function askTutorAIStream(params: {
       Boolean(params.wrongQuestionContext)
     );
 
-  const { text } = await streamWithFallback({
+  return streamWithFallback({
     apiKey: params.apiKey,
     input,
     systemInstruction: `${TUTOR_SYSTEM_PROMPT}\nMôn: ${subjectName}.`,
     temperature: 0.4,
-    maxOutputTokens: 2048,
+    maxOutputTokens: DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
     thinkingLevel,
+    continueFrom: params.continueFrom,
     onChunk: params.onChunk,
     signal: params.signal,
   });
-  return text;
 }
 
 export async function askTutorAI(params: {
@@ -1383,7 +1617,7 @@ export async function askTutorAI(params: {
     input,
     systemInstruction: `${TUTOR_SYSTEM_PROMPT}\nMôn: ${subjectName}.`,
     temperature: 0.4,
-    maxOutputTokens: 2048,
+    maxOutputTokens: DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
     thinkingLevel,
     signal: params.signal,
   });
@@ -1413,7 +1647,7 @@ Giải thích ngắn gọn dễ hiểu trong 3–4 dòng, công thức dùng $..
     input,
     systemInstruction: 'Gia sư THCS Việt Nam. Trả lời cực gọn, đúng trọng tâm, chuẩn KaTeX $...$.',
     temperature: 0.3,
-    maxOutputTokens: 600,
+    maxOutputTokens: DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
     thinkingLevel: 'minimal',
     onChunk: params.onChunk,
     signal: params.signal,

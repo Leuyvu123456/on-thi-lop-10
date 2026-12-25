@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   BookmarkPlus,
   BookOpen,
   Send,
@@ -12,8 +13,28 @@ import {
 import { useApp } from '../context/AppContext';
 import { SUBJECTS } from '../data/subjects';
 import { SubjectId } from '../types/knowledge';
-import { askTutorAIStream, GeminiClientError, TutorMessage } from '../utils/gemini';
+import {
+  askTutorAIStream,
+  GeminiClientError,
+  StreamTruncationReason,
+  TutorMessage,
+} from '../utils/gemini';
 import { MathMarkdown } from './MathMarkdown';
+
+interface SidebarChatEntry extends TutorMessage {
+  id: string;
+  truncated?: boolean;
+  truncationReason?: StreamTruncationReason;
+  truncationNote?: string;
+  sourceQuestion?: string;
+}
+
+function getTruncationNote(reason?: StreamTruncationReason, custom?: string): string {
+  if (custom) return custom;
+  if (reason === 'MAX_TOKENS') return 'Phản hồi tạm dừng do đạt giới hạn độ dài.';
+  if (reason === 'WATCHDOG_TIMEOUT') return 'Kết nối AI bị chững quá 5 giây nên đã tạm dừng.';
+  return 'Kết nối mạng bị gián đoạn giữa chừng.';
+}
 
 const QUICK_PROMPTS = [
   { label: 'Giải thích dễ hiểu', text: 'Hãy giải thích ngắn gọn và dễ hiểu nội dung trọng tâm của bài này.' },
@@ -36,9 +57,10 @@ export function AISidebar() {
     recordStudyActivity,
   } = useApp();
 
-  const [messages, setMessages] = useState<TutorMessage[]>([]);
+  const [messages, setMessages] = useState<SidebarChatEntry[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [subjectFallback, setSubjectFallback] = useState<SubjectId>('toan');
 
@@ -79,54 +101,91 @@ export function AISidebar() {
       setErrorMsg(null);
       setInput('');
       // Giới hạn lịch sử gửi đi tối đa 6 tin nhắn gần nhất (sliding window)
-      const historySnapshot = messages.slice(-6);
-      const streamMsgIndex = messages.length + 1;
+      const historySnapshot = messages
+        .slice(-6)
+        .map((m) => ({ role: m.role, content: m.content }));
+      const stamp = Date.now();
+      const userId = `su_${stamp}`;
+      const assistantId = `sa_${stamp}`;
 
       setMessages((prev) => [
         ...prev,
-        { role: 'user', content: cleaned },
-        { role: 'assistant', content: '' },
+        { id: userId, role: 'user', content: cleaned },
+        { id: assistantId, role: 'assistant', content: '', sourceQuestion: cleaned },
       ]);
       setLoading(true);
+      setStreamingMsgId(assistantId);
 
+      abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
       try {
-        const finalText = await askTutorAIStream({
+        const result = await askTutorAIStream({
           apiKey: settings.geminiApiKey,
           subject: activeSubject,
           history: historySnapshot,
           question: cleaned,
           lessonContext: activeLessonContext,
           onChunk: (_delta, accumulated) => {
-            setMessages((prev) => {
-              if (streamMsgIndex >= prev.length) return prev;
-              const next = [...prev];
-              next[streamMsgIndex] = { role: 'assistant', content: accumulated };
-              return next;
-            });
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: accumulated,
+                      truncated: false,
+                      truncationReason: undefined,
+                      truncationNote: undefined,
+                    }
+                  : m
+              )
+            );
           },
           signal: controller.signal,
         });
 
-        setMessages((prev) => {
-          if (streamMsgIndex >= prev.length) return prev;
-          const next = [...prev];
-          next[streamMsgIndex] = { role: 'assistant', content: finalText };
-          return next;
-        });
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  content: result.text,
+                  truncated: result.truncated,
+                  truncationReason: result.truncationReason,
+                  truncationNote: result.truncated
+                    ? getTruncationNote(result.truncationReason, result.errorMessage)
+                    : undefined,
+                }
+              : m
+          )
+        );
         recordStudyActivity();
       } catch (err) {
-        // Nếu chưa nhận chữ nào thì xóa bong bóng rỗng đang chờ
+        let hadContent = false;
         setMessages((prev) => {
-          const last = prev[streamMsgIndex];
-          if (last && last.role === 'assistant' && !last.content.trim()) {
-            return prev.slice(0, streamMsgIndex);
+          const target = prev.find((m) => m.id === assistantId);
+          hadContent = Boolean(target?.content.trim());
+          if (!hadContent) {
+            return prev.filter((m) => m.id !== assistantId);
           }
-          return prev;
+          return prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  truncated: !controller.signal.aborted,
+                  truncationReason: !controller.signal.aborted ? 'NETWORK' : undefined,
+                  truncationNote: !controller.signal.aborted
+                    ? getTruncationNote(
+                        'NETWORK',
+                        err instanceof GeminiClientError ? err.message : undefined
+                      )
+                    : undefined,
+                }
+              : m
+          );
         });
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && !hadContent) {
           if (err instanceof GeminiClientError) {
             setErrorMsg(err.message);
           } else {
@@ -135,9 +194,104 @@ export function AISidebar() {
         }
       } finally {
         if (abortRef.current === controller) {
-          setLoading(false);
           abortRef.current = null;
         }
+        setStreamingMsgId(null);
+        setLoading(false);
+      }
+    },
+    [activeLessonContext, activeSubject, hasApiKey, loading, messages, recordStudyActivity, settings.geminiApiKey]
+  );
+
+  const handleContinueReply = useCallback(
+    async (entry: SidebarChatEntry, idx: number) => {
+      if (loading || !hasApiKey) return;
+
+      const prevUser =
+        entry.sourceQuestion ??
+        [...messages.slice(0, idx)].reverse().find((m) => m.role === 'user')?.content ??
+        'Tiếp tục giải thích câu hỏi trước đó.';
+
+      const historySnapshot = messages
+        .slice(Math.max(0, idx - 6), idx)
+        .map((m) => ({ role: m.role, content: m.content }));
+
+      setErrorMsg(null);
+      setLoading(true);
+      setStreamingMsgId(entry.id);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === entry.id
+            ? {
+                ...m,
+                truncated: false,
+                truncationReason: undefined,
+                truncationNote: undefined,
+              }
+            : m
+        )
+      );
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const result = await askTutorAIStream({
+          apiKey: settings.geminiApiKey,
+          subject: activeSubject,
+          history: historySnapshot,
+          question: prevUser,
+          lessonContext: activeLessonContext,
+          continueFrom: entry.content,
+          onChunk: (_delta, accumulated) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === entry.id ? { ...m, content: accumulated } : m))
+            );
+          },
+          signal: controller.signal,
+        });
+
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === entry.id
+              ? {
+                  ...m,
+                  content: result.text,
+                  truncated: result.truncated,
+                  truncationReason: result.truncationReason,
+                  truncationNote: result.truncated
+                    ? getTruncationNote(result.truncationReason, result.errorMessage)
+                    : undefined,
+                }
+              : m
+          )
+        );
+        recordStudyActivity();
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === entry.id
+                ? {
+                    ...m,
+                    truncated: true,
+                    truncationReason: 'NETWORK',
+                    truncationNote: getTruncationNote(
+                      'NETWORK',
+                      err instanceof GeminiClientError ? err.message : undefined
+                    ),
+                  }
+                : m
+            )
+          );
+        }
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        setStreamingMsgId(null);
+        setLoading(false);
       }
     },
     [activeLessonContext, activeSubject, hasApiKey, loading, messages, recordStudyActivity, settings.geminiApiKey]
@@ -163,6 +317,8 @@ export function AISidebar() {
     if (loading) handleStop();
     setMessages([]);
     setErrorMsg(null);
+    setStreamingMsgId(null);
+    setLoading(false);
   };
 
   const handleSaveReplyToNotes = (content: string) => {
@@ -324,10 +480,10 @@ export function AISidebar() {
           )}
 
           {messages.map((msg, idx) => {
-            const isStreamingThis = loading && msg.role === 'assistant' && idx === messages.length - 1;
+            const isStreamingThis = loading && streamingMsgId === msg.id;
             return (
               <div
-                key={`${msg.role}_${idx}`}
+                key={msg.id}
                 className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 <div
@@ -345,6 +501,23 @@ export function AISidebar() {
                     <span className="text-sm text-[#6B7280] dark:text-[#94A3B8]">
                       Đang soạn lời giải...
                     </span>
+                  )}
+                  {msg.role === 'assistant' && msg.truncated && !isStreamingThis && (
+                    <div className="mt-2.5 pt-2 border-t border-amber-200/70 dark:border-amber-500/25 flex flex-col gap-2 text-xs text-amber-800 dark:text-amber-200">
+                      <span className="inline-flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <span>{msg.truncationNote ?? getTruncationNote(msg.truncationReason)}</span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handleContinueReply(msg, idx)}
+                        className="self-start inline-flex items-center gap-1.5 min-h-[32px] px-3 rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Tiếp tục trả lời</span>
+                      </button>
+                    </div>
                   )}
                 </div>
                 {msg.role === 'assistant' && msg.content && !isStreamingThis && (
