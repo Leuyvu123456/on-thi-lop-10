@@ -1,0 +1,6 @@
+{
+  "name": "Ôn Thi 10 — GDPT 2018",
+  "description": "Ứng dụng ôn thi tuyển sinh vào lớp 10 (Toán, Ngữ văn, Tiếng Anh, Khoa học tự nhiên) bám sát chương trình GDPT 2018, hỗ trợ KaTeX, Flashcard và gia sư AI cá nhân.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

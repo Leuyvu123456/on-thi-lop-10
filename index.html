@@ -1,277 +1,91 @@
-<!DOCTYPE html>
-<html lang="vi" data-theme="dark">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>LOCAL AI LEARNING – Luyện thi tuyển sinh lớp 10</title>
-  <link rel="icon" type="image/svg+xml" href="./assets/icons/logo.svg?v=3.3">
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Ôn Thi 10 — GDPT 2018</title>
+    <meta
+      name="description"
+      content="Ứng dụng ôn thi tuyển sinh vào lớp 10 (Toán, Ngữ văn, Tiếng Anh, Khoa học tự nhiên) bám sát chương trình GDPT 2018, hỗ trợ KaTeX, Flashcard và gia sư AI cá nhân."
+    />
+    <meta property="og:title" content="Ôn Thi 10 — GDPT 2018" />
+    <meta
+      property="og:description"
+      content="Ứng dụng ôn thi tuyển sinh vào lớp 10 (Toán, Ngữ văn, Tiếng Anh, Khoa học tự nhiên) bám sát chương trình GDPT 2018."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='40' y2='40' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%234F46E5'/%3E%3Cstop offset='100%25' stop-color='%2306B6D4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='40' height='40' rx='11' fill='url(%23g)'/%3E%3Cpath d='M8.5 14.5c0-.83.67-1.5 1.5-1.5h6.5c1.93 0 3.5 1.57 3.5 3.5V30c-1.1-1.1-2.6-1.75-4.25-1.75H10c-.83 0-1.5-.67-1.5-1.5v-12.25zM31.5 14.5c0-.83-.67-1.5-1.5-1.5h-6.5c-1.93 0-3.5 1.57-3.5 3.5V30c1.1-1.1 2.6-1.75 4.25-1.75H30c.83 0 1.5-.67 1.5-1.5v-12.25z' fill='rgba(255,255,255,0.22)' stroke='%23fff' stroke-width='1.5' stroke-linejoin='round'/%3E%3Ctext x='20' y='24.5' text-anchor='middle' fill='%23fff' font-size='11.5' font-weight='800' font-family='system-ui,sans-serif'%3E10%3C/text%3E%3Cpath d='M30.5 7.2l.9 2.1 2.2.3-1.7 1.5.5 2.1-1.9-1.2-1.9 1.2.5-2.1-1.7-1.5 2.2-.3z' fill='%23FDE047'/%3E%3C/svg%3E"
+    />
 
-  <!-- Optional online fonts (with full local system font fallbacks) -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
 
-  <!-- Optional KaTeX CDN for math formulas (gracefully falls back offline) -->
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('onthi10_theme_v1');
+          if (saved === 'dark') {
+            document.documentElement.classList.add('dark');
+          } else if (saved === 'light') {
+            document.documentElement.classList.remove('dark');
+          }
+        } catch (e) {}
+      })();
+    </script>
 
-  <!-- Optional PDF.js & mammoth.js CDN for client-side document parsing (graceful offline notice) -->
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+    <!-- Khởi tạo đối tượng toàn cục an toàn trước khi nạp file dữ liệu ngoài -->
+    <script>
+      window.App = window.App || {};
+      window.App.KnowledgeData = window.App.KnowledgeData || {};
+      window.App.Knowledge = window.App.Knowledge || {};
+      window.App.VerifiedContent = window.App.VerifiedContent || {};
+    </script>
 
-  <!-- Local Stylesheets (relative paths + cache-busting ?v=3.3) -->
-  <link rel="stylesheet" href="./css/reset.css?v=3.3">
-  <link rel="stylesheet" href="./css/variables.css?v=3.3">
-  <link rel="stylesheet" href="./css/themes.css?v=3.3">
-  <link rel="stylesheet" href="./css/layout.css?v=3.3">
-  <link rel="stylesheet" href="./css/components.css?v=3.3">
-  <link rel="stylesheet" href="./css/dashboard.css?v=3.3">
-  <link rel="stylesheet" href="./css/learning.css?v=3.3">
-  <link rel="stylesheet" href="./css/examination.css?v=3.3">
-  <link rel="stylesheet" href="./css/library.css?v=3.3">
-  <link rel="stylesheet" href="./css/floating-chat.css?v=3.3">
-  <link rel="stylesheet" href="./css/responsive.css?v=3.3">
-</head>
-<body>
-  <div class="app-shell">
-    <div class="mobile-backdrop" id="mobileBackdrop"></div>
+    <!-- Nạp trực tiếp kho 392 chuyên đề gốc (Toán 112, Ngữ văn 85, Tiếng Anh 52, KHTN 143) -->
+    <script src="./data/knowledge-toan.js"></script>
+    <script src="./data/knowledge-van.js"></script>
+    <script src="./data/knowledge-english.js"></script>
+    <script src="./data/knowledge-khtn.js"></script>
+    <script src="./data/knowledge-data.js"></script>
 
-    <!-- Left Sidebar (TailAdmin-inspired 6 Collapsible Groups) -->
-    <aside class="sidebar" id="sidebar">
-      <div class="sidebar-header">
-        <div class="brand">
-          <img src="./assets/icons/logo.svg?v=3.3" alt="LOCAL AI LEARNING" style="width:34px;height:34px;border-radius:10px;flex-shrink:0;">
-          <div class="brand-text">
-            <span class="brand-name">LOCAL AI LEARNING</span>
-            <span class="brand-sub">Ôn thi tuyển sinh lớp 10</span>
-          </div>
-        </div>
-      </div>
+    <!--
+      VÙNG NHÚNG DỮ LIỆU GỐC 392 BÀI TỪ public/data/
+      1) 4 file danh mục gốc (window.App.Knowledge):
+         <script src="./data/knowledge-toan.js"></script>
+         <script src="./data/knowledge-van.js"></script>
+         <script src="./data/knowledge-english.js"></script>
+         <script src="./data/knowledge-khtn.js"></script>
 
-      <nav class="sidebar-scroll">
-        <!-- 1. OVERVIEW -->
-        <div class="nav-group open">
-          <button type="button" class="nav-group-toggle" data-group-toggle>
-            <span>OVERVIEW</span><span class="nav-group-arrow">▾</span>
-          </button>
-          <div class="nav-group-items">
-            <button class="nav-item active" data-route="dashboard">
-              <span class="nav-icon">🏠</span><span class="nav-label">Dashboard</span>
-            </button>
-            <button class="nav-item" data-route="guide">
-              <span class="nav-icon">❓</span><span class="nav-label">Hướng dẫn sử dụng</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- 2. LEARNING -->
-        <div class="nav-group open">
-          <button type="button" class="nav-group-toggle" data-group-toggle>
-            <span>LEARNING</span><span class="nav-group-arrow">▾</span>
-          </button>
-          <div class="nav-group-items">
-            <button class="nav-item" data-route="toan">
-              <span class="nav-icon">📐</span><span class="nav-label">Toán học (6–9)</span>
-            </button>
-            <button class="nav-item" data-route="van">
-              <span class="nav-icon">📖</span><span class="nav-label">Ngữ văn (6–9)</span>
-            </button>
-            <button class="nav-item" data-route="english">
-              <span class="nav-icon">🌐</span><span class="nav-label">Tiếng Anh (6–9)</span>
-            </button>
-            <button class="nav-item" data-route="khtn">
-              <span class="nav-icon">🔬</span><span class="nav-label">Khoa học tự nhiên</span>
-            </button>
-            <button class="nav-item" data-route="flashcards">
-              <span class="nav-icon">🗂</span><span class="nav-label">Flashcard</span>
-              <span class="nav-badge" id="flashcardDueBadge" style="display:none;">0</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- 3. PRACTICE -->
-        <div class="nav-group open">
-          <button type="button" class="nav-group-toggle" data-group-toggle>
-            <span>PRACTICE</span><span class="nav-group-arrow">▾</span>
-          </button>
-          <div class="nav-group-items">
-            <button class="nav-item" data-route="practice">
-              <span class="nav-icon">✨</span><span class="nav-label">Luyện đề AI</span>
-            </button>
-            <button class="nav-item" data-route="speed-arena">
-              <span class="nav-icon">⚡</span><span class="nav-label">Đấu trường tốc độ</span>
-            </button>
-            <button class="nav-item" data-route="mistakes">
-              <span class="nav-icon">📕</span><span class="nav-label">Sổ tay lỗi sai</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- 4. AI CENTER -->
-        <div class="nav-group open">
-          <button type="button" class="nav-group-toggle" data-group-toggle>
-            <span>AI CENTER</span><span class="nav-group-arrow">▾</span>
-          </button>
-          <div class="nav-group-items">
-            <button class="nav-item" data-route="ai-assistant">
-              <span class="nav-icon">🤖</span><span class="nav-label">Trợ lý AI Tutor</span>
-            </button>
-            <button class="nav-item" data-route="library">
-              <span class="nav-icon">📁</span><span class="nav-label">Thư viện tài liệu AI</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- 5. ANALYTICS -->
-        <div class="nav-group open">
-          <button type="button" class="nav-group-toggle" data-group-toggle>
-            <span>ANALYTICS</span><span class="nav-group-arrow">▾</span>
-          </button>
-          <div class="nav-group-items">
-            <button class="nav-item" data-route="statistics">
-              <span class="nav-icon">📊</span><span class="nav-label">Thống kê & Lộ trình</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- 6. SETTINGS -->
-        <div class="nav-group open">
-          <button type="button" class="nav-group-toggle" data-group-toggle>
-            <span>SETTINGS</span><span class="nav-group-arrow">▾</span>
-          </button>
-          <div class="nav-group-items">
-            <button class="nav-item" data-route="settings">
-              <span class="nav-icon">⚙️</span><span class="nav-label">Cài đặt & Backup</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Expandable Knowledge Tree -->
-        <div class="tree-section" id="sidebarKnowledgeTree"></div>
-      </nav>
-
-    </aside>
-
-    <!-- Main Workspace -->
-    <div class="workspace-wrap">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button class="icon-btn" id="toggleSidebarBtn" title="Thu gọn/mở rộng thanh bên">☰</button>
-          <div class="topbar-title" id="topbarTitle">LOCAL AI LEARNING</div>
-        </div>
-
-        <button class="search-trigger" id="searchTriggerBtn" title="Tìm kiếm toàn hệ thống (Ctrl + K)">
-          <span>🔍</span>
-          <span class="search-label">Tìm chuyên đề, công thức...</span>
-          <span class="search-kbd">Ctrl K</span>
-        </button>
-
-        <div class="topbar-right">
-          <span class="badge badge-warning" id="streakBadge" style="font-size:0.74rem;padding:4px 9px;">🔥 0 ngày</span>
-          <button class="btn btn-sm btn-secondary" id="pomodoroBtn" style="font-family:var(--font-mono);">🍅 25:00</button>
-          <button class="icon-btn" id="themeToggleBtn" title="Chuyển chế độ Sáng/Tối">☀️</button>
-          <button class="icon-btn" id="toggleRightPanelBtn" title="Ẩn/hiện bảng bên phải">◫</button>
-        </div>
-      </header>
-
-      <div class="content-and-panel">
-        <main class="main-content" id="mainContent">
-          <div class="empty-state">
-            <div class="spinner"></div>
-            <div class="text-sm text-secondary mt-3">Đang khởi tạo hệ thống học tập cục bộ...</div>
-          </div>
-        </main>
-
-        <aside class="right-panel" id="rightPanel">
-          <div id="rightPanelContent"></div>
-        </aside>
-      </div>
-    </div>
-  </div>
-
-  <!-- Global Search Modal (Ctrl + K) -->
-  <div class="modal-overlay hidden" id="searchModal">
-    <div class="modal">
-      <div class="modal-header">
-        <input class="form-input" id="globalSearchInput" placeholder="Tìm tiếng Việt có dấu hoặc không dấu (VD: he pt, viet, duong tron)..." style="border:none;background:transparent;padding:4px;">
-        <button class="btn btn-sm btn-ghost" id="closeSearchModal">Esc</button>
-      </div>
-      <div class="modal-body" id="searchResultsContainer"></div>
-    </div>
-  </div>
-
-  <!-- Toast Container -->
-  <div class="toast-container" id="toastContainer"></div>
-
-  <!-- Classic Script Tags in Strict Dependency Order (NO ES Modules, cache-busting ?v=3.3) -->
-  <script src="./js/config.js?v=3.3"></script>
-  <script src="./js/math-renderer.js?v=3.3"></script>
-  <script src="./js/utils.js?v=3.3"></script>
-  <script src="./js/database.js?v=3.3"></script>
-  <script src="./js/storage.js?v=3.3"></script>
-  <script src="./js/router.js?v=3.3"></script>
-
-  <!-- Complete Embedded Knowledge Base (392 topics, GDPT 2018) -->
-  <script src="./js/knowledge-toan.js?v=3.3"></script>
-  <script src="./js/knowledge-van.js?v=3.3"></script>
-  <script src="./js/knowledge-english.js?v=3.3"></script>
-  <script src="./js/knowledge-khtn.js?v=3.3"></script>
-  <script src="./js/verified-content-toan9.js?v=3.3"></script>
-  <script src="./js/verified-content-toan9-dai-so.js?v=3.3"></script>
-  <script src="./js/verified-content-toan9-hinh-hoc.js?v=3.3"></script>
-  <script src="./js/verified-content-van9.js?v=3.3"></script>
-  <script src="./js/verified-content-english9-a.js?v=3.3"></script>
-  <script src="./js/verified-content-english9-b.js?v=3.3"></script>
-  <script src="./js/verified-content-khtn9-vat-li.js?v=3.3"></script>
-  <script src="./js/verified-content-khtn9-hoa-hoc.js?v=3.3"></script>
-  <script src="./js/verified-content-khtn9-sinh-hoc.js?v=3.3"></script>
-  <script src="./js/verified-content-toan8.js?v=3.3"></script>
-  <script src="./js/verified-content-van8.js?v=3.3"></script>
-  <script src="./js/verified-content-english8.js?v=3.3"></script>
-  <script src="./js/verified-content-khtn8-vatli-sinh.js?v=3.3"></script>
-  <script src="./js/verified-content-khtn8-hoa.js?v=3.3"></script>
-  <script src="./js/verified-content-toan7.js?v=3.3"></script>
-  <script src="./js/verified-content-van7.js?v=3.3"></script>
-  <script src="./js/verified-content-english7.js?v=3.3"></script>
-  <script src="./js/verified-content-khtn7.js?v=3.3"></script>
-  <script src="./js/verified-content-toan6.js?v=3.3"></script>
-  <script src="./js/verified-content-van6.js?v=3.3"></script>
-  <script src="./js/verified-content-english6.js?v=3.3"></script>
-  <script src="./js/verified-content-khtn6.js?v=3.3"></script>
-  <script src="./js/knowledge-data.js?v=3.3"></script>
-  <script src="./js/quality-control.js?v=3.3"></script>
-
-  <!-- Local Search & AI Knowledge Library (RAG) -->
-  <script src="./js/search.js?v=3.3"></script>
-  <script src="./js/knowledge-library.js?v=3.3"></script>
-
-  <!-- AI Engine -->
-  <script src="./js/gemini.js?v=3.3"></script>
-  <script src="./js/ai-prompts.js?v=3.3"></script>
-  <script src="./js/question-deduplicator.js?v=3.3"></script>
-  <script src="./js/difficulty-analyzer.js?v=3.3"></script>
-  <script src="./js/question-validator.js?v=3.3"></script>
-  <script src="./js/question-generator.js?v=3.3"></script>
-
-  <!-- Feature Modules -->
-  <script src="./js/pomodoro.js?v=3.3"></script>
-  <script src="./js/ui.js?v=3.3"></script>
-  <script src="./js/floating-chat.js?v=3.3"></script>
-  <script src="./js/user-guide.js?v=3.3"></script>
-  <script src="./js/dashboard.js?v=3.3"></script>
-  <script src="./js/learning.js?v=3.3"></script>
-  <script src="./js/grading-rubrics.js?v=3.3"></script>
-  <script src="./js/essay-grader.js?v=3.3"></script>
-  <script src="./js/grading.js?v=3.3"></script>
-  <script src="./js/exam-engine.js?v=3.3"></script>
-  <script src="./js/flashcards-seed.js?v=3.3"></script>
-  <script src="./js/flashcards.js?v=3.3"></script>
-  <script src="./js/mistake-book.js?v=3.3"></script>
-  <script src="./js/statistics.js?v=3.3"></script>
-  <script src="./js/assistants.js?v=3.3"></script>
-  <script src="./js/export-import.js?v=3.3"></script>
-  <script src="./js/settings.js?v=3.3"></script>
-  <script src="./js/app.js?v=3.3"></script>
-</body>
+      2) 22 file nội dung đã kiểm duyệt (window.App.VerifiedContent):
+         <script src="./data/verified-content-toan-6.js"></script>
+         <script src="./data/verified-content-toan-7.js"></script>
+         <script src="./data/verified-content-toan-8.js"></script>
+         <script src="./data/verified-content-toan-9.js"></script>
+         <script src="./data/verified-content-van-6.js"></script>
+         <script src="./data/verified-content-van-7.js"></script>
+         <script src="./data/verified-content-van-8.js"></script>
+         <script src="./data/verified-content-van-9.js"></script>
+         <script src="./data/verified-content-english-6.js"></script>
+         <script src="./data/verified-content-english-7.js"></script>
+         <script src="./data/verified-content-english-8.js"></script>
+         <script src="./data/verified-content-english-9.js"></script>
+         <script src="./data/verified-content-khtn-6.js"></script>
+         <script src="./data/verified-content-khtn-7.js"></script>
+         <script src="./data/verified-content-khtn-8.js"></script>
+         <script src="./data/verified-content-khtn-9.js"></script>
+         (và các file phân môn Lý/Hóa/Sinh còn lại)
+    -->
+  </head>
+  <body class="bg-[#F6F7FB] text-[#111827] dark:bg-[#0B0F19] dark:text-[#F1F5F9] antialiased overflow-x-hidden">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>
