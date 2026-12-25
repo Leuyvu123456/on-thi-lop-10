@@ -20,7 +20,7 @@ import {
   TUTOR_SMART_CHIPS,
   TutorMessage,
   WrongQuestionContext,
-  askTutorAI,
+  askTutorAIStream,
 } from '../utils/gemini';
 import { MathMarkdown } from '../components/MathMarkdown';
 
@@ -119,15 +119,23 @@ export function TutorPage() {
     const activeWrong = overrideWrongNote !== undefined ? overrideWrongNote : selectedWrongNote;
     const targetSubject = activeWrong?.subject ?? subject;
 
+    const assistantId = `a_${Date.now()}`;
     const userMsg: ChatEntry = {
       id: `u_${Date.now()}`,
       role: 'user',
       content: cleaned,
       subject: targetSubject,
     };
+    const placeholderMsg: ChatEntry = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      subject: targetSubject,
+    };
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    // Sliding window: tối đa 6 tin nhắn gần nhất gửi đi
+    const historyWindow = messages.slice(-6).map((m) => ({ role: m.role, content: m.content }));
+    setMessages((prev) => [...prev, userMsg, placeholderMsg]);
     setDraft('');
     setError(null);
     setLoading(true);
@@ -137,33 +145,36 @@ export function TutorPage() {
     abortRef.current = controller;
 
     try {
-      const reply = await askTutorAI({
+      const finalReply = await askTutorAIStream({
         apiKey: settings.geminiApiKey,
         subject: targetSubject,
-        history: messages.map((m) => ({ role: m.role, content: m.content })),
+        history: historyWindow,
         question: cleaned,
         lessonContext: activeLessonContext,
         wrongQuestionContext: activeWrong ? noteToContext(activeWrong) : null,
+        onChunk: (_delta, accumulated) => {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
+          );
+        },
         signal: controller.signal,
       });
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a_${Date.now()}`,
-          role: 'assistant',
-          content: reply,
-          subject: targetSubject,
-        },
-      ]);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantId ? { ...m, content: finalReply } : m))
+      );
       recordStudyActivity();
     } catch (err) {
-      if (err instanceof GeminiClientError) {
-        if (!controller.signal.aborted) {
+      // Nếu chưa stream ra ký tự nào -> gỡ bong bóng rỗng
+      setMessages((prev) =>
+        prev.filter((m) => !(m.id === assistantId && !m.content.trim()))
+      );
+      if (!controller.signal.aborted) {
+        if (err instanceof GeminiClientError) {
           setError(err.message);
+        } else {
+          setError('Không thể nhận câu trả lời lúc này. Vui lòng thử lại.');
         }
-      } else if (!controller.signal.aborted) {
-        setError('Không thể nhận câu trả lời lúc này. Vui lòng thử lại.');
       }
     } finally {
       if (abortRef.current === controller) {
@@ -356,50 +367,54 @@ export function TutorPage() {
               )}
             </div>
           ) : (
-            messages.map((msg, idx) => (
-              <div
-                key={msg.id}
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
+            messages.map((msg, idx) => {
+              const isStreamingThis =
+                loading && msg.role === 'assistant' && idx === messages.length - 1;
+              return (
                 <div
-                  className={`max-w-[92%] sm:max-w-[82%] rounded-2xl px-4 py-3 space-y-2 ${
-                    msg.role === 'user'
-                      ? 'bg-[#4F46E5] text-white'
-                      : 'bg-[#F6F7FB] dark:bg-[#0B0F19] text-[#111827] dark:text-[#F1F5F9]'
-                  }`}
+                  key={msg.id}
+                  className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
-                  {msg.role === 'user' ? (
-                    <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
-                  ) : (
-                    <>
-                      <div className="text-xs font-medium text-[#6B7280] dark:text-[#94A3B8] flex items-center justify-between gap-4">
-                        <span style={{ color: SUBJECTS[msg.subject].color }}>
-                          Gia sư {SUBJECTS[msg.subject].shortName}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleSaveReply(msg, idx)}
-                          className="inline-flex items-center gap-1 hover:text-[#4F46E5] dark:hover:text-[#A5B4FC] cursor-pointer"
-                        >
-                          <BookmarkPlus className="w-3.5 h-3.5" />
-                          <span>Lưu sổ lỗi sai</span>
-                        </button>
-                      </div>
-                      <MathMarkdown content={msg.content} />
-                    </>
-                  )}
+                  <div
+                    className={`max-w-[92%] sm:max-w-[82%] rounded-2xl px-4 py-3 space-y-2 ${
+                      msg.role === 'user'
+                        ? 'bg-[#4F46E5] text-white'
+                        : 'bg-[#F6F7FB] dark:bg-[#0B0F19] text-[#111827] dark:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {msg.role === 'user' ? (
+                      <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                    ) : (
+                      <>
+                        <div className="text-xs font-medium text-[#6B7280] dark:text-[#94A3B8] flex items-center justify-between gap-4">
+                          <span style={{ color: SUBJECTS[msg.subject].color }}>
+                            Gia sư {SUBJECTS[msg.subject].shortName}
+                          </span>
+                          {msg.content && !isStreamingThis && (
+                            <button
+                              type="button"
+                              onClick={() => handleSaveReply(msg, idx)}
+                              className="inline-flex items-center gap-1 hover:text-[#4F46E5] dark:hover:text-[#A5B4FC] cursor-pointer"
+                            >
+                              <BookmarkPlus className="w-3.5 h-3.5" />
+                              <span>Lưu sổ lỗi sai</span>
+                            </button>
+                          )}
+                        </div>
+                        {msg.content ? (
+                          <MathMarkdown content={msg.content} isStreaming={isStreamingThis} />
+                        ) : (
+                          <div className="inline-flex items-center gap-2 text-sm text-[#4B5563] dark:text-[#94A3B8]">
+                            <Loader2 className="w-4 h-4 animate-spin text-[#4F46E5]" />
+                            <span>Gia sư đang phản hồi...</span>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))
-          )}
-
-          {loading && (
-            <div className="flex justify-start">
-              <div className="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-[#F6F7FB] dark:bg-[#0B0F19] text-sm text-[#4B5563] dark:text-[#94A3B8]">
-                <Loader2 className="w-4 h-4 animate-spin text-[#4F46E5]" />
-                <span>Gia sư đang suy nghĩ lời giải...</span>
-              </div>
-            </div>
+              );
+            })
           )}
 
           {error && (
@@ -456,11 +471,11 @@ export function TutorPage() {
             <button
               type="button"
               onClick={() => abortRef.current?.abort()}
-              aria-label="Dừng trả lời"
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#131A2A] text-sm font-medium text-[#374151] dark:text-[#E2E8F0] hover:border-rose-500 cursor-pointer shrink-0"
+              aria-label="Dừng tạo"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl border border-rose-200 dark:border-rose-500/40 bg-white dark:bg-[#131A2A] text-sm font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer shrink-0 whitespace-nowrap"
             >
-              <Square className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Dừng</span>
+              <Square className="w-3.5 h-3.5 fill-current" />
+              <span>Dừng tạo</span>
             </button>
           ) : (
             <button

@@ -19,7 +19,16 @@ import { SUBJECT_LIST, SUBJECTS } from '../data';
 import { useApp } from '../context/AppContext';
 import { GradeLevel, SubjectId } from '../types/knowledge';
 import { MathMarkdown } from '../components/MathMarkdown';
-import { GeminiClientError, generateTheoryFlashcards } from '../utils/gemini';
+import {
+  AITheoryFlashcard,
+  GeminiClientError,
+  generateTheoryFlashcards,
+} from '../utils/gemini';
+import {
+  loadAIFlashcardCache,
+  makeAIFlashcardCacheKey,
+  saveAIFlashcardCache,
+} from '../utils/storage';
 
 type FlashcardMode = 'builtin' | 'custom' | 'ai';
 type TheoryKind = 'Công thức' | 'Định nghĩa' | 'Mẹo nhớ' | 'Bẫy lý thuyết';
@@ -90,19 +99,34 @@ export function FlashcardPage() {
   // Form AI tạo thẻ lý thuyết
   const [aiSubject, setAiSubject] = useState<SubjectId>('toan');
   const [aiGrade, setAiGrade] = useState<GradeLevel>(9);
-  const [aiCount, setAiCount] = useState<number>(6);
+  const [aiCount, setAiCount] = useState<number>(5);
   const [aiNotes, setAiNotes] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
+  const [aiCacheVersion, setAiCacheVersion] = useState(0);
 
   const aiAbortRef = useRef<AbortController | null>(null);
+  const prefetchAbortRef = useRef<AbortController | null>(null);
+  const prefetchedFocusRef = useRef<Set<string>>(new Set());
+  const lastAIFocusRef = useRef<{ subject: SubjectId; grade: GradeLevel; focus: string } | null>(
+    null
+  );
   const [customListRef] = useAutoAnimate<HTMLDivElement>();
 
   useEffect(() => {
     return () => {
       aiAbortRef.current?.abort();
+      prefetchAbortRef.current?.abort();
     };
   }, []);
+
+  const activeFlashcardCacheKey = makeAIFlashcardCacheKey(aiSubject, aiGrade, aiNotes, aiCount);
+  const cachedFlashcardDeck = useMemo(() => {
+    if (!aiNotes.trim()) return null;
+    const cache = loadAIFlashcardCache<AITheoryFlashcard>();
+    return cache[activeFlashcardCacheKey]?.cards ?? null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeFlashcardCacheKey, aiNotes, aiCacheVersion]);
 
   // Trích xuất 100% LÝ THUYẾT từ kho 4 môn (tuyệt đối không lẫn bài tập/selfCheck dài)
   const builtinCards = useMemo<DeckCard[]>(() => {
@@ -291,16 +315,104 @@ export function FlashcardPage() {
     setNewBack(card.back);
   };
 
-  const handleGenerateWithAI = async (event: FormEvent) => {
-    event.preventDefault();
-    setAiError('');
-    if (!hasApiKey) {
-      setAiError('Bạn chưa nhập khóa Gemini API. Vào Cài đặt để cấu hình hoặc dùng Bộ thẻ có sẵn.');
-      return;
+  const saveFlashcardsToState = (
+    cards: AITheoryFlashcard[],
+    subject: SubjectId,
+    grade: GradeLevel,
+    focus: string
+  ) => {
+    addManyCustomFlashcards(
+      cards.map((item) => ({
+        deckName: (item.deckName || focus).slice(0, 36),
+        subject,
+        grade,
+        front: item.front,
+        back: item.memoryTip ? `${item.back}\n\n**Mẹo nhớ:** ${item.memoryTip}` : item.back,
+        source: 'ai',
+      }))
+    );
+  };
+
+  const buildLocalTheoryFallback = (
+    subject: SubjectId,
+    grade: GradeLevel,
+    count: number
+  ): AITheoryFlashcard[] => {
+    const out: AITheoryFlashcard[] = [];
+    for (const t of topics) {
+      if (t.subject !== subject) continue;
+      if (t.grade !== grade && out.length >= count) continue;
+      if (t.definition?.trim()) {
+        out.push({
+          deckName: `${SUBJECTS[subject].shortName} ${t.grade} · Có sẵn`,
+          front: `Khái niệm **${t.name}**?`,
+          back: t.definition.trim(),
+          memoryTip: t.memoryTip?.trim() ?? '',
+        });
+      }
+      if (out.length >= count) break;
     }
+    return out.slice(0, count);
+  };
+
+  // Prefetch ngầm thêm 5 thẻ khi người dùng lật gần hết bộ thẻ AI tự tạo
+  useEffect(() => {
+    if (mode !== 'custom' || !hasApiKey || !lastAIFocusRef.current) return;
+    if (activeSourceCards.length > 3) return;
+    const last = lastAIFocusRef.current;
+    const prefetchKey = `${last.subject}__${last.grade}__${last.focus.toLowerCase()}`;
+    if (prefetchedFocusRef.current.has(prefetchKey)) return;
+    prefetchedFocusRef.current.add(prefetchKey);
+
+    prefetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    prefetchAbortRef.current = controller;
+
+    void generateTheoryFlashcards({
+      apiKey: settings.geminiApiKey,
+      subject: last.subject,
+      grade: last.grade,
+      topicFocus: last.focus,
+      count: 5,
+      avoidFronts: customFlashcards.slice(0, 10).map((c) => c.front),
+      signal: controller.signal,
+    })
+      .then((cards) => {
+        if (!controller.signal.aborted && cards.length > 0) {
+          saveFlashcardsToState(cards, last.subject, last.grade, last.focus);
+        }
+      })
+      .catch(() => {
+        // Bỏ qua lặng lẽ nếu API bận khi tải ngầm
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, activeSourceCards.length, hasApiKey]);
+
+  const handleGenerateWithAI = async (event?: FormEvent, forceNew = false) => {
+    if (event) event.preventDefault();
+    setAiError('');
     const focus = aiNotes.trim();
     if (!focus) {
       setAiError('Hãy nhập tên chủ đề lý thuyết, công thức hoặc từ vựng cần tạo thẻ.');
+      return;
+    }
+
+    const cacheKey = makeAIFlashcardCacheKey(aiSubject, aiGrade, focus, aiCount);
+
+    // Trả kết quả tức thì từ localStorage cache nếu đã có
+    if (!forceNew && cachedFlashcardDeck && cachedFlashcardDeck.length > 0) {
+      saveFlashcardsToState(cachedFlashcardDeck, aiSubject, aiGrade, focus);
+      lastAIFocusRef.current = { subject: aiSubject, grade: aiGrade, focus };
+      setMode('custom');
+      setSubjectFilter(aiSubject);
+      setQueueOrder([]);
+      setIsFlipped(false);
+      showToast(`Đã nạp nhanh ${cachedFlashcardDeck.length} thẻ từ bộ nhớ đệm.`, 'info');
+      return;
+    }
+
+    if (!hasApiKey) {
+      setAiError('Bạn chưa nhập khóa Gemini API. Vào Cài đặt để cấu hình hoặc dùng Bộ thẻ có sẵn.');
       return;
     }
 
@@ -322,18 +434,17 @@ export function FlashcardPage() {
       if (cards.length === 0) {
         setAiError('AI chưa trả về thẻ nào. Bạn thử diễn đạt chủ đề rõ hơn nhé.');
       } else {
-        addManyCustomFlashcards(
-          cards.map((item) => ({
-            deckName: (item.deckName || focus).slice(0, 36),
-            subject: aiSubject,
-            grade: aiGrade,
-            front: item.front,
-            back: item.memoryTip
-              ? `${item.back}\n\n**Mẹo nhớ:** ${item.memoryTip}`
-              : item.back,
-            source: 'ai',
-          }))
-        );
+        const cache = loadAIFlashcardCache<AITheoryFlashcard>();
+        cache[cacheKey] = {
+          key: cacheKey,
+          createdAt: new Date().toISOString(),
+          cards,
+        };
+        saveAIFlashcardCache(cache);
+        setAiCacheVersion((v) => v + 1);
+
+        saveFlashcardsToState(cards, aiSubject, aiGrade, focus);
+        lastAIFocusRef.current = { subject: aiSubject, grade: aiGrade, focus };
         confetti({ particleCount: 55, spread: 60, origin: { y: 0.65 } });
         setAiNotes('');
         setMode('custom');
@@ -343,7 +454,27 @@ export function FlashcardPage() {
         showToast(`Đã tạo ${cards.length} thẻ lý thuyết mới.`, 'success');
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (controller.signal.aborted) return;
+      const isKeyErr =
+        error instanceof GeminiClientError &&
+        (error.status === 401 || error.status === 403 || /API Key/i.test(error.message));
+      if (isKeyErr) {
+        setAiError(error.message);
+        return;
+      }
+      // Fallback sang kho thẻ có sẵn khi gặp 429/503/timeout
+      const fallbackCards = buildLocalTheoryFallback(aiSubject, aiGrade, aiCount);
+      if (fallbackCards.length > 0) {
+        saveFlashcardsToState(fallbackCards, aiSubject, aiGrade, focus);
+        setMode('custom');
+        setSubjectFilter(aiSubject);
+        setQueueOrder([]);
+        setIsFlipped(false);
+        showToast(
+          `AI đang bận, đã bổ sung ${fallbackCards.length} thẻ lý thuyết từ kho có sẵn.`,
+          'info'
+        );
+      } else {
         setAiError(
           error instanceof GeminiClientError
             ? error.message
@@ -931,24 +1062,36 @@ export function FlashcardPage() {
                 )}
               </AnimatePresence>
 
-              <motion.button
-                type="submit"
-                disabled={aiLoading}
-                whileTap={{ scale: 0.97 }}
-                className="w-full min-h-[44px] px-4 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {aiLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Đang tạo thẻ lý thuyết...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" />
-                    <span>Tạo bộ thẻ lý thuyết</span>
-                  </>
+              <div className="flex flex-wrap gap-2">
+                {cachedFlashcardDeck && !aiLoading && (
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateWithAI(undefined, true)}
+                    className="min-h-[44px] px-4 rounded-xl border border-[#E5E7EB] dark:border-white/10 text-sm font-medium text-[#111827] dark:text-[#E2E8F0] hover:border-[#4F46E5]/60 inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Sinh bộ mới</span>
+                  </button>
                 )}
-              </motion.button>
+                <motion.button
+                  type="submit"
+                  disabled={aiLoading}
+                  whileTap={{ scale: 0.97 }}
+                  className="flex-1 min-h-[44px] px-4 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {aiLoading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Đang tạo thẻ lý thuyết...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      <span>{cachedFlashcardDeck ? 'Nạp bộ đã lưu' : 'Tạo bộ thẻ lý thuyết'}</span>
+                    </>
+                  )}
+                </motion.button>
+              </div>
             </form>
           </div>
         </section>

@@ -14,7 +14,7 @@ import {
 import { SUBJECT_LIST, SUBJECTS } from '../data';
 import { useApp } from '../context/AppContext';
 import { GradeLevel, SubjectId } from '../types/knowledge';
-import { GeminiClientError, testGeminiConnection } from '../utils/gemini';
+import { GeminiClientError, MODEL_FALLBACK_CHAIN, testGeminiConnection } from '../utils/gemini';
 import { getDefaultExamDate } from '../utils/storage';
 import { MathMarkdown } from '../components/MathMarkdown';
 
@@ -71,9 +71,12 @@ export function SettingsPage() {
     setTestingKey(true);
     setKeyStatus(null);
     try {
-      await testGeminiConnection(candidate);
+      const res = await testGeminiConnection(candidate);
       updateSettings({ geminiApiKey: candidate });
-      setKeyStatus({ ok: true, message: 'Kết nối Gemini thành công và đã lưu khóa.' });
+      setKeyStatus({
+        ok: true,
+        message: `Kết nối thành công (${res.modelUsed}) và đã lưu khóa.`,
+      });
     } catch (err) {
       const msg =
         err instanceof GeminiClientError
@@ -239,8 +242,9 @@ export function SettingsPage() {
               Gemini API Key cá nhân
             </h2>
             <p className="text-xs text-[#6B7280] dark:text-[#94A3B8] leading-relaxed">
-              Khóa được lưu riêng trong trình duyệt máy bạn để dùng Thi thử AI, Gia sư AI và AI
-              tóm tắt nhanh. Không kèm trong file sao lưu JSON.
+              Khóa được lưu riêng trong trình duyệt máy bạn để dùng Thi thử AI, Gia sư AI streaming và
+              tạo Flashcard. Tự động dự phòng chuỗi model:{' '}
+              <span className="font-mono text-[11px]">{MODEL_FALLBACK_CHAIN.join(' → ')}</span>.
             </p>
           </div>
 

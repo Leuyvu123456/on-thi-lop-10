@@ -21,9 +21,16 @@ import { isCleanField } from '../utils/placeholder';
 import {
   EXAM_BLUEPRINTS,
   GeminiClientError,
+  GeneratedAIExamBundle,
   LiteratureEssayGuide,
+  explainAnswerStream,
   generateAIExamBundle,
 } from '../utils/gemini';
+import {
+  loadAIExamCache,
+  makeAIExamCacheKey,
+  saveAIExamCache,
+} from '../utils/storage';
 import { MathMarkdown } from '../components/MathMarkdown';
 
 type PracticeTab = 'quick' | 'ai';
@@ -80,7 +87,15 @@ export function PracticePage() {
   const [aiDifficulty, setAiDifficulty] = useState<Difficulty>('trung_binh');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiPrefetching, setAiPrefetching] = useState(false);
+  const [aiCacheVersion, setAiCacheVersion] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
+  const prefetchAbortRef = useRef<AbortController | null>(null);
+
+  // Streaming giải thích nhanh cho từng câu đã nộp
+  const [streamingExplainId, setStreamingExplainId] = useState<string | null>(null);
+  const [streamedExplanations, setStreamedExplanations] = useState<Record<string, string>>({});
+  const explainAbortRef = useRef<AbortController | null>(null);
 
   // Trạng thái bài làm đang diễn ra
   const [activeMode, setActiveMode] = useState<PracticeTab | null>(null);
@@ -97,8 +112,17 @@ export function PracticePage() {
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      prefetchAbortRef.current?.abort();
+      explainAbortRef.current?.abort();
     };
   }, []);
+
+  const activeExamCacheKey = makeAIExamCacheKey(aiSubject, aiDifficulty, aiCount);
+  const cachedExamBundle = useMemo(() => {
+    const cache = loadAIExamCache<GeneratedAIExamBundle>();
+    return cache[activeExamCacheKey]?.bundle ?? null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeExamCacheKey, aiCacheVersion]);
 
   const activeBlueprint = EXAM_BLUEPRINTS[aiSubject];
 
@@ -252,58 +276,264 @@ export function PracticePage() {
     setActiveMode('quick');
   };
 
-  const startAIExam = async () => {
+  const buildLocalFallbackQuestions = (
+    targetSubject: SubjectId,
+    needed: number,
+    existingTexts: Set<string>
+  ): QuizQuestion[] => {
+    const pool: QuizQuestion[] = [];
+    for (const topic of topics) {
+      if (topic.subject !== targetSubject) continue;
+      const cached = aiCache[topic.id];
+      const quiz =
+        isCleanField(topic.selfCheck?.question) &&
+        OPTION_KEYS.every((k) => Boolean(topic.selfCheck.options[k]?.trim()))
+          ? topic.selfCheck
+          : cached?.selfCheck?.question
+          ? cached.selfCheck
+          : null;
+      if (!quiz) continue;
+      const norm = quiz.question.trim().toLowerCase();
+      if (existingTexts.has(norm)) continue;
+      existingTexts.add(norm);
+      pool.push({
+        id: `local_${topic.id}_${Date.now()}`,
+        topicId: topic.id,
+        subject: topic.subject,
+        grade: topic.grade,
+        topicTag: topic.name,
+        question: quiz.question,
+        options: quiz.options,
+        answer: quiz.answer,
+        explanation: quiz.explanation,
+        source: 'quickQuiz',
+      });
+    }
+    for (let i = pool.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    return pool.slice(0, needed);
+  };
+
+  const persistExamToCache = (cacheKey: string, bundle: GeneratedAIExamBundle) => {
+    const current = loadAIExamCache<GeneratedAIExamBundle>();
+    current[cacheKey] = {
+      key: cacheKey,
+      createdAt: new Date().toISOString(),
+      bundle,
+    };
+    saveAIExamCache(current);
+    setAiCacheVersion((v) => v + 1);
+  };
+
+  const prefetchRemainingExamBatches = async (params: {
+    cacheKey: string;
+    subject: SubjectId;
+    difficulty: Difficulty;
+    totalTarget: number;
+    initialBundle: GeneratedAIExamBundle;
+    initialQuestions: QuizQuestion[];
+  }) => {
+    let remaining = params.totalTarget - params.initialQuestions.length;
+    if (remaining <= 0) return;
+
+    prefetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    prefetchAbortRef.current = controller;
+    setAiPrefetching(true);
+
+    let accumulated = [...params.initialQuestions];
+    let bundleQuestions = [...params.initialBundle.questions];
+
+    try {
+      while (remaining > 0 && !controller.signal.aborted) {
+        const batchSize = Math.min(5, remaining);
+        const nextBatch = await generateAIExamBundle({
+          apiKey: settings.geminiApiKey,
+          subject: params.subject,
+          count: batchSize,
+          difficulty: params.difficulty,
+          avoidQuestions: accumulated.map((q) => q.question),
+          includeLiteratureContext: false,
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted) return;
+
+        const mapped: QuizQuestion[] = nextBatch.questions.map((g) => ({
+          id: g.id,
+          subject: params.subject,
+          grade: 9,
+          section: g.section,
+          topicTag: g.topicTag,
+          question: g.question,
+          options: g.options,
+          answer: g.answer,
+          explanation: g.explanation,
+          source: 'aiExam',
+        }));
+
+        accumulated = [...accumulated, ...mapped];
+        bundleQuestions = [...bundleQuestions, ...nextBatch.questions];
+        remaining = params.totalTarget - accumulated.length;
+
+        setSessionQuestions(accumulated);
+        persistExamToCache(params.cacheKey, {
+          ...params.initialBundle,
+          questions: bundleQuestions,
+        });
+      }
+    } catch {
+      if (controller.signal.aborted) return;
+      // Nếu API bận (429/503/timeout) khi tải ngầm -> bù ngay từ kho câu hỏi có sẵn để không treo màn hình
+      const seen = new Set(accumulated.map((q) => q.question.trim().toLowerCase()));
+      const fallbackItems = buildLocalFallbackQuestions(params.subject, remaining, seen);
+      if (fallbackItems.length > 0) {
+        accumulated = [...accumulated, ...fallbackItems];
+        setSessionQuestions(accumulated);
+        showToast(
+          `AI đang bận, đã tự động bù ${fallbackItems.length} câu từ kho có sẵn.`,
+          'info'
+        );
+      }
+    } finally {
+      if (prefetchAbortRef.current === controller) {
+        setAiPrefetching(false);
+        prefetchAbortRef.current = null;
+      }
+    }
+  };
+
+  const applyExamBundle = (
+    bundle: GeneratedAIExamBundle,
+    subject: SubjectId,
+    difficulty: Difficulty,
+    totalCount: number
+  ) => {
+    const normalized: QuizQuestion[] = bundle.questions.map((g) => ({
+      id: g.id,
+      subject,
+      grade: 9,
+      section: g.section,
+      topicTag: g.topicTag,
+      question: g.question,
+      options: g.options,
+      answer: g.answer,
+      explanation: g.explanation,
+      source: 'aiExam',
+    }));
+
+    setSessionQuestions(normalized);
+    setReadingPassage(bundle.readingPassage ?? null);
+    setEssayGuide(bundle.essayGuide ?? null);
+    setAnswers({});
+    setSubmitted(false);
+    setStreamedExplanations({});
+    setStreamingExplainId(null);
+    setElapsedSec(0);
+    setTimeLeft(totalCount * 90);
+    setSessionSubject(subject);
+    setSessionDifficulty(difficulty);
+    setActiveMode('ai');
+    return normalized;
+  };
+
+  const startAIExam = async (forceNew = false) => {
+    const cacheKey = activeExamCacheKey;
+
+    // Ưu tiên nạp tức thì từ cache khi người dùng không bấm "Sinh bộ mới"
+    if (!forceNew && cachedExamBundle && cachedExamBundle.questions.length >= aiCount) {
+      applyExamBundle(
+        {
+          ...cachedExamBundle,
+          questions: cachedExamBundle.questions.slice(0, aiCount),
+        },
+        aiSubject,
+        aiDifficulty,
+        aiCount
+      );
+      showToast(`Đã mở nhanh bộ đề ${aiCount} câu từ bộ nhớ đệm.`, 'info');
+      return;
+    }
+
     if (!hasApiKey) {
       setAiError('Chưa có Gemini API Key. Hãy vào mục Cài đặt để dán khóa cá nhân.');
       return;
     }
 
     abortRef.current?.abort();
+    prefetchAbortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
     setAiLoading(true);
     setAiError(null);
 
+    // Sinh ngay lô đầu 5 câu để vào phòng thi siêu nhanh; các câu còn lại prefetch ngầm!
+    const firstBatchSize = Math.min(5, aiCount);
+
     try {
       const bundle = await generateAIExamBundle({
         apiKey: settings.geminiApiKey,
         subject: aiSubject,
-        count: aiCount,
+        count: firstBatchSize,
         difficulty: aiDifficulty,
         signal: controller.signal,
       });
 
-      const normalized: QuizQuestion[] = bundle.questions.map((g) => ({
-        id: g.id,
-        subject: aiSubject,
-        grade: 9,
-        section: g.section,
-        topicTag: g.topicTag,
-        question: g.question,
-        options: g.options,
-        answer: g.answer,
-        explanation: g.explanation,
-        source: 'aiExam',
-      }));
+      const initialNormalized = applyExamBundle(bundle, aiSubject, aiDifficulty, aiCount);
+      persistExamToCache(cacheKey, bundle);
 
-      setSessionQuestions(normalized);
-      setReadingPassage(bundle.readingPassage ?? null);
-      setEssayGuide(bundle.essayGuide ?? null);
-      setAnswers({});
-      setSubmitted(false);
-      setElapsedSec(0);
-      setTimeLeft(aiCount * 90);
-      setSessionSubject(aiSubject);
-      setSessionDifficulty(aiDifficulty);
-      setActiveMode('ai');
-      showToast(`Đã tạo xong đề thi thử ${normalized.length} câu chuẩn cấu trúc.`, 'success');
+      if (aiCount > initialNormalized.length) {
+        showToast(
+          `Đã sẵn sàng ${initialNormalized.length} câu đầu — đang tải ngầm ${aiCount - initialNormalized.length} câu tiếp theo...`,
+          'success'
+        );
+        void prefetchRemainingExamBatches({
+          cacheKey,
+          subject: aiSubject,
+          difficulty: aiDifficulty,
+          totalTarget: aiCount,
+          initialBundle: bundle,
+          initialQuestions: initialNormalized,
+        });
+      } else {
+        showToast(`Đã tạo xong đề thi thử ${initialNormalized.length} câu chuẩn cấu trúc.`, 'success');
+      }
     } catch (err) {
-      if (err instanceof GeminiClientError) {
-        if (!controller.signal.aborted) {
-          setAiError(err.message);
-        }
-      } else if (!controller.signal.aborted) {
+      if (controller.signal.aborted) return;
+      const isKeyErr =
+        err instanceof GeminiClientError &&
+        (err.status === 401 || err.status === 403 || /API Key/i.test(err.message));
+
+      if (isKeyErr) {
+        setAiError(err.message);
+        return;
+      }
+
+      // Auto fallback về kho câu hỏi có sẵn để không treo màn hình loading
+      const fallback = buildLocalFallbackQuestions(aiSubject, aiCount, new Set());
+      if (fallback.length > 0) {
+        setSessionQuestions(fallback);
+        setReadingPassage(null);
+        setEssayGuide(null);
+        setAnswers({});
+        setSubmitted(false);
+        setStreamedExplanations({});
+        setStreamingExplainId(null);
+        setElapsedSec(0);
+        setTimeLeft(fallback.length * 90);
+        setSessionSubject(aiSubject);
+        setSessionDifficulty(aiDifficulty);
+        setActiveMode('ai');
+        showToast(
+          `AI đang quá tải, đã mở ngay ${fallback.length} câu từ kho ${SUBJECTS[aiSubject].shortName} có sẵn.`,
+          'info'
+        );
+      } else if (err instanceof GeminiClientError) {
+        setAiError(err.message);
+      } else {
         setAiError('Không thể tạo đề thi lúc này. Vui lòng thử lại.');
       }
     } finally {
@@ -314,7 +544,58 @@ export function PracticePage() {
     }
   };
 
+  const handleStreamExplain = async (q: QuizQuestion, chosen?: OptionKey) => {
+    if (!hasApiKey) {
+      openAISidebar(
+        `Mình vừa làm sai câu này (chọn ${chosen ?? 'bỏ trống'}, đáp án đúng là ${q.answer}):\n"${q.question}"\nHãy giải thích từng bước thật dễ hiểu.`
+      );
+      return;
+    }
+
+    explainAbortRef.current?.abort();
+    const controller = new AbortController();
+    explainAbortRef.current = controller;
+    setStreamingExplainId(q.id);
+    setStreamedExplanations((prev) => ({ ...prev, [q.id]: '' }));
+
+    try {
+      const chosenText = chosen && q.options[chosen] ? `${chosen}. ${q.options[chosen]}` : chosen;
+      const correctText = `${q.answer}. ${q.options[q.answer]}`;
+      const finalText = await explainAnswerStream({
+        apiKey: settings.geminiApiKey,
+        subject: q.subject,
+        question: q.question,
+        chosenAnswer: chosenText,
+        correctAnswer: correctText,
+        baseExplanation: q.explanation,
+        onChunk: (_delta, accumulated) => {
+          setStreamedExplanations((prev) => ({ ...prev, [q.id]: accumulated }));
+        },
+        signal: controller.signal,
+      });
+      setStreamedExplanations((prev) => ({ ...prev, [q.id]: finalText }));
+    } catch {
+      if (!controller.signal.aborted) {
+        setStreamedExplanations((prev) => {
+          const copy = { ...prev };
+          if (!copy[q.id]?.trim()) delete copy[q.id];
+          return copy;
+        });
+      }
+    } finally {
+      if (explainAbortRef.current === controller) {
+        setStreamingExplainId(null);
+        explainAbortRef.current = null;
+      }
+    }
+  };
+
   const exitSession = () => {
+    prefetchAbortRef.current?.abort();
+    explainAbortRef.current?.abort();
+    setAiPrefetching(false);
+    setStreamingExplainId(null);
+    setStreamedExplanations({});
     setActiveMode(null);
     setSessionQuestions([]);
     setReadingPassage(null);
@@ -621,11 +902,11 @@ export function PracticePage() {
 
                 <div className="pt-4 border-t border-[#E5E7EB] dark:border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <span className="text-xs text-[#6B7280] dark:text-[#94A3B8] tabular-nums">
-                    Thời gian dự kiến: {formatTimer(aiCount * 90)} · Ép chuẩn JSON Schema · Tự lưu
-                    câu sai.
+                    Thời gian dự kiến: {formatTimer(aiCount * 90)} · Tải lô 5 câu + prefetch ngầm
+                    {cachedExamBundle ? ' · Đã có cache sẵn sàng.' : '.'}
                   </span>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {aiLoading && (
                       <button
                         type="button"
@@ -635,9 +916,19 @@ export function PracticePage() {
                         Hủy
                       </button>
                     )}
+                    {cachedExamBundle && !aiLoading && (
+                      <button
+                        type="button"
+                        onClick={() => void startAIExam(true)}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[46px] px-4 rounded-xl border border-[#E5E7EB] dark:border-white/10 text-sm font-medium text-[#111827] dark:text-[#E2E8F0] hover:border-[#4F46E5]/60 cursor-pointer whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>Sinh bộ mới</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={startAIExam}
+                      onClick={() => void startAIExam(false)}
                       disabled={aiLoading}
                       className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 min-h-[46px] px-5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap"
                     >
@@ -649,7 +940,7 @@ export function PracticePage() {
                       ) : (
                         <>
                           <Sparkles className="w-4 h-4" />
-                          <span>Tạo đề thi mới</span>
+                          <span>{cachedExamBundle ? 'Mở đề đã lưu' : 'Tạo đề thi mới'}</span>
                         </>
                       )}
                     </button>
@@ -851,29 +1142,75 @@ export function PracticePage() {
                           Đáp án đúng: {q.answer}
                         </span>
                         {!isRight && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openAISidebar(
-                                `Mình vừa làm sai câu này (chọn ${chosen ?? 'bỏ trống'}, đáp án đúng là ${q.answer}):\n"${q.question}"\nHãy giải thích từng bước thật dễ hiểu và chỉ ra bẫy mình dễ vấp.`
-                              )
-                            }
-                            className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-[#4F46E5] dark:text-[#A5B4FC] hover:bg-[#EEF2FF] dark:hover:bg-[#4F46E5]/15 transition-colors cursor-pointer"
-                          >
-                            <MessageSquareText className="w-3.5 h-3.5" />
-                            <span>Hỏi Gia sư AI câu này</span>
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {streamingExplainId === q.id ? (
+                              <button
+                                type="button"
+                                onClick={() => explainAbortRef.current?.abort()}
+                                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>Dừng tạo</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleStreamExplain(q, chosen)}
+                                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-[#4F46E5] dark:text-[#A5B4FC] hover:bg-[#EEF2FF] dark:hover:bg-[#4F46E5]/15 transition-colors cursor-pointer"
+                              >
+                                <Sparkles className="w-3.5 h-3.5" />
+                                <span>Giải thích nhanh AI</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openAISidebar(
+                                  `Mình vừa làm sai câu này (chọn ${chosen ?? 'bỏ trống'}, đáp án đúng là ${q.answer}):\n"${q.question}"\nHãy giải thích từng bước thật dễ hiểu và chỉ ra bẫy mình dễ vấp.`
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-[#4B5563] dark:text-[#CBD5E1] hover:bg-[#F3F4F6] dark:hover:bg-white/10 transition-colors cursor-pointer"
+                            >
+                              <MessageSquareText className="w-3.5 h-3.5" />
+                              <span>Hỏi sâu hơn</span>
+                            </button>
+                          </div>
                         )}
                       </div>
                       <MathMarkdown
                         content={q.explanation}
                         className="text-sm text-[#4B5563] dark:text-[#CBD5E1]"
                       />
+                      {streamedExplanations[q.id] !== undefined && (
+                        <div className="rounded-xl bg-[#EEF2FF]/60 dark:bg-[#4F46E5]/10 border border-[#C7D2FE]/80 dark:border-[#6366F1]/30 p-3 space-y-1">
+                          <div className="text-[11px] font-semibold text-[#4F46E5] dark:text-[#A5B4FC]">
+                            Giải thích trực tiếp từ AI
+                          </div>
+                          {streamedExplanations[q.id] ? (
+                            <MathMarkdown
+                              content={streamedExplanations[q.id]}
+                              isStreaming={streamingExplainId === q.id}
+                              className="text-sm"
+                            />
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5 text-xs text-[#6B7280] dark:text-[#94A3B8]">
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4F46E5]" />
+                              <span>Đang viết lời giải...</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </article>
               );
             })}
+            {aiPrefetching && (
+              <div className="rounded-xl bg-white dark:bg-[#131A2A] border border-dashed border-[#C7D2FE] dark:border-[#6366F1]/40 px-4 py-3 flex items-center gap-2 text-xs text-[#4B5563] dark:text-[#94A3B8]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4F46E5]" />
+                <span>Đang tải ngầm thêm câu hỏi tiếp theo...</span>
+              </div>
+            )}
           </div>
 
           {/* Phần II: Tự luận Nghị luận xã hội & Nghị luận văn học cho đề Ngữ văn */}

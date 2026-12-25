@@ -7,18 +7,53 @@ import {
 } from '../types/knowledge';
 import { SUBJECTS } from '../data/subjects';
 
-// Chuỗi 5 mô hình mới nhất, khóa cứng ưu tiên tốc độ & chất lượng tiếng Việt
-export const LOCKED_MODEL_FALLBACK_CHAIN = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
-  'gemma-4-26b-a4b-it',
-  'gemma-4-31b-it',
+/**
+ * Chuỗi model Gemini 3.x & Gemma 3 khóa cứng, ưu tiên tốc độ & khả năng chịu tải.
+ * TUYỆT ĐỐI không sử dụng model đời 2.x hoặc 1.5.
+ */
+export const MODEL_FALLBACK_CHAIN = [
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview',
+  'gemma-3-27b-it',
+  'gemma-3-12b-it',
 ] as const;
 
+export const LOCKED_MODEL_FALLBACK_CHAIN = MODEL_FALLBACK_CHAIN;
+
+export type SupportedModelId = (typeof MODEL_FALLBACK_CHAIN)[number];
+export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const REQUEST_TIMEOUT_MS = 25000;
+const REQUEST_TIMEOUT_MS = 12000;
+const MAX_CHAT_HISTORY_MESSAGES = 6;
 const FALLBACK_STATUS_CODES = new Set([400, 404, 429, 500, 502, 503, 504]);
+
+// Hàng đợi kiểm soát đồng thời (concurrency = 1) để tránh bắn song song gây lỗi 429
+let generationChain: Promise<unknown> = Promise.resolve();
+
+function runSerialized<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(new GeminiClientError('Đã hủy yêu cầu AI.'));
+  }
+
+  const next = generationChain.then(
+    () => {
+      if (signal?.aborted) {
+        throw new GeminiClientError('Đã hủy yêu cầu AI.');
+      }
+      return task();
+    },
+    () => {
+      if (signal?.aborted) {
+        throw new GeminiClientError('Đã hủy yêu cầu AI.');
+      }
+      return task();
+    }
+  );
+
+  generationChain = next.catch(() => undefined);
+  return next;
+}
 
 export interface ExamBlueprintMeta {
   id: SubjectId;
@@ -45,14 +80,8 @@ export const EXAM_BLUEPRINTS: Record<SubjectId, ExamBlueprintMeta> = {
       'Hình học thực tế (lượng giác, trụ – nón – cầu)',
       'Hình học phẳng đường tròn (tứ giác nội tiếp, tiếp tuyến)',
     ],
-    systemGuide: `Phân bổ câu hỏi BẮT BUỘC bám sát cấu trúc đề thi tuyển sinh vào lớp 10 môn Toán (120 phút, rút gọn theo đúng số câu yêu cầu):
-(1) Rút gọn biểu thức chứa căn bậc hai, điều kiện xác định & tìm x để biểu thức thỏa mãn điều kiện.
-(2) Hàm số bậc nhất y = ax + b hoặc Parabol y = ax² và sự tương giao giữa (d) và (P).
-(3) Phương trình bậc hai & Hệ thức Vi-ét (bao gồm tìm tham số m để phương trình có nghiệm thỏa mãn hệ thức).
-(4) Giải bài toán bằng cách lập phương trình / hệ phương trình (chuyển động, năng suất, làm chung – làm riêng, phần trăm).
-(5) Hình học thực tế (tỉ số lượng giác góc nhọn, diện tích/thể tích hình trụ, hình nón, hình cầu).
-(6) Hình học phẳng đường tròn (tứ giác nội tiếp, tính chất tiếp tuyến, chứng minh đẳng thức/thẳng hàng/góc bằng nhau).
-Mọi đáp án số học phải được tự tính lại chính xác tuyệt đối trước khi xuất JSON.`,
+    systemGuide:
+      'Bám sát đề thi vào 10 Toán: (1) Căn bậc hai & ĐKXĐ, (2) Hàm số/Parabol tương giao, (3) PT bậc hai & Vi-ét, (4) Giải bài toán bằng lập PT/HPT, (5) Hình thực tế lượng giác/trụ-nón-cầu, (6) Đường tròn/tứ giác nội tiếp. Công thức chuẩn LaTeX $...$. Tự kiểm tra đáp số trước khi xuất JSON.',
   },
   english: {
     id: 'english',
@@ -68,14 +97,8 @@ Mọi đáp án số học phải được tự tính lại chính xác tuyệt 
       'Đọc điền từ (Cloze test) & Đọc hiểu đoạn văn ngắn',
       'Viết lại câu đồng nghĩa (wish, suggest, although/despite, so...that)',
     ],
-    systemGuide: `Phân bổ câu hỏi BẮT BUỘC bám sát cấu trúc đề thi tuyển sinh vào lớp 10 môn Tiếng Anh (40 câu trắc nghiệm, rút gọn theo đúng số câu yêu cầu):
-(1) Ngữ âm (phát âm đuôi -s/-es, -ed, nguyên âm) & Trọng âm (từ 2–3 âm tiết). Ghi rõ phần gạch chân bằng ký hiệu **bold** trong từ.
-(2) Ngữ pháp & Từ vựng (thì động từ, câu điều kiện, câu bị động, câu tường thuật, mệnh đề quan hệ, so sánh kép, phrasal verbs, giới từ).
-(3) Giao tiếp chức năng (chọn câu đáp phù hợp tình huống).
-(4) Tìm lỗi sai (đánh dấu 4 cụm A/B/C/D trong câu bằng ngoặc vuông [A]... [B]... [C]... [D]...).
-(5) Đọc điền từ (Cloze test) hoặc Đọc hiểu đoạn văn ngắn (kèm ngữ liệu gọn rõ ngay trong câu hỏi nếu là câu đọc hiểu).
-(6) Viết lại câu đồng nghĩa (câu ước wish, suggest, although/despite/in spite of, so...that/such...that).
-Giải thích đáp án bằng tiếng Việt súc tích, chỉ rõ dấu hiệu nhận biết ngữ pháp.`,
+    systemGuide:
+      'Bám sát đề thi vào 10 Tiếng Anh: ngữ âm/trọng âm (dùng **bold** phần gạch chân), ngữ pháp/từ vựng, giao tiếp, tìm lỗi sai ([A]..[B]..[C]..[D]..), đọc hiểu ngắn, viết lại câu. Giải thích tiếng Việt tối đa 2 câu.',
   },
   van: {
     id: 'van',
@@ -90,11 +113,8 @@ Giải thích đáp án bằng tiếng Việt súc tích, chỉ rõ dấu hiệu
       'Phần II — Đoạn văn Nghị luận xã hội (~200 chữ)',
       'Phần II — Đoạn văn Nghị luận văn học (nội dung & nghệ thuật)',
     ],
-    systemGuide: `BẮT BUỘC bám sát cấu trúc đề thi tuyển sinh vào lớp 10 môn Ngữ văn theo Chương trình GDPT 2018 (dùng NGỮ LIỆU NGOÀI SGK — thơ hiện đại, truyện ngắn hoặc văn bản nghị luận ngắn, ghi rõ nguồn hoặc ghi "ngữ liệu sáng tác mô phỏng chuẩn GDPT 2018").
-Cấu trúc 2 phần:
-- Trường "readingPassage": Cung cấp 1 đoạn ngữ liệu ngoài SGK ngắn gọn, giàu sức gợi (6–12 dòng thơ hoặc 1 đoạn văn xuôi ~120–180 từ) làm gốc cho phần Đọc hiểu.
-- Trường "questions": Hệ thống câu hỏi trắc nghiệm kiểm tra Đọc hiểu (nhận biết thể thơ, biện pháp tu từ, PTBĐ, nội dung, thông điệp) và kỹ năng viết (cách lập luận, chọn dẫn chứng, bố cục đoạn văn NLXH ~200 chữ và NLVH).
-- Trường "essayGuide": Gồm 2 đề tự luận ngắn chuẩn cấu trúc thi vào 10: (nlxh) Đề viết đoạn văn Nghị luận xã hội ~200 chữ kèm 3 ý dàn ý ngắn; (nlvh) Đề viết đoạn văn Nghị luận văn học phân tích đặc sắc nội dung/nghệ thuật của ngữ liệu trên kèm 3 ý dàn ý ngắn.`,
+    systemGuide:
+      'Bám sát GDPT 2018 Ngữ văn 9→10 dùng ngữ liệu ngoài SGK (6–10 dòng thơ hoặc đoạn ~120 từ). Trường readingPassage chứa ngữ liệu; questions hỏi đọc hiểu/kỹ năng viết; essayGuide gồm 1 đề NLXH ~200 chữ & 1 đề NLVH (mỗi đề 3 ý dàn ý ngắn).',
   },
   khtn: {
     id: 'khtn',
@@ -108,12 +128,8 @@ Cấu trúc 2 phần:
       'Sinh học 9: Di truyền học Mendel, ADN – ARN – Prôtêin, Tiến hóa',
       'Câu hỏi vận dụng thực tiễn & thí nghiệm SGK',
     ],
-    systemGuide: `Đây là chế độ ÔN TẬP KIỂM TRA ĐỊNH KÌ môn Khoa học tự nhiên lớp 9 (GDPT 2018), KHÔNG ép theo khung thi tuyển sinh vào 10.
-Phân bổ câu hỏi hài hòa cả 3 phân môn:
-- Vật lí (động năng, thế năng, khúc xạ/thấu kính, định luật Ohm, công & công suất điện).
-- Hóa học (tính chất kim loại, dãy hoạt động hóa học, hiđrocacbon, rượu etylic, axit axetic, polime).
-- Sinh học (quy luật phân li Mendel, cấu trúc/nhân đôi ADN, nguyên phân – giảm phân, biến dị, tiến hóa).
-Đan xen câu hỏi lý thuyết, công thức KaTeX và bài toán/tình huống thực tiễn bám sát SGK lớp 9.`,
+    systemGuide:
+      'Ôn tập định kì KHTN 9 GDPT 2018, phân bổ đều Vật lí (cơ/quang/điện), Hóa học (kim loại/hiđrocacbon/este), Sinh học (Mendel/ADN/nguyên-giảm phân). Công thức chuẩn KaTeX $...$.',
   },
 };
 
@@ -139,6 +155,7 @@ export interface GeneratedAIExamBundle {
   readingPassage?: string;
   essayGuide?: LiteratureEssayGuide;
   blueprintTitle: string;
+  modelUsed?: string;
 }
 
 export interface AITheoryFlashcard {
@@ -180,7 +197,7 @@ export const TUTOR_SMART_CHIPS = [
 interface GeminiGenerateResponse {
   candidates?: Array<{
     content?: {
-      parts?: Array<{ text?: string }>;
+      parts?: Array<{ text?: string; thought?: boolean }>;
     };
     finishReason?: string;
   }>;
@@ -198,16 +215,40 @@ export class GeminiClientError extends Error {
   }
 }
 
-function extractOutputText(data: GeminiGenerateResponse): string {
+function isGemma3Model(model: string): boolean {
+  return model.startsWith('gemma-3-');
+}
+
+function extractOutputText(data: GeminiGenerateResponse, skipThoughts = true): string {
   const parts = data.candidates?.[0]?.content?.parts;
   if (Array.isArray(parts)) {
     const joined = parts
+      .filter((part) => !(skipThoughts && part.thought))
       .map((part) => (typeof part.text === 'string' ? part.text : ''))
-      .join('\n')
+      .join('')
       .trim();
     if (joined) return joined;
   }
   return '';
+}
+
+function extractStreamDelta(data: GeminiGenerateResponse): string {
+  const parts = data.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  let out = '';
+  for (const part of parts) {
+    if (part.thought) continue;
+    if (typeof part.text === 'string' && part.text.length > 0) {
+      out += part.text;
+    }
+  }
+  return out;
+}
+
+function isInvalidKeyError(status: number, message?: string): boolean {
+  if (status === 401 || status === 403) return true;
+  if (status === 400 && /api[_ ]?key/i.test(message ?? '')) return true;
+  return false;
 }
 
 function translateHttpError(status: number, serverMessage?: string): string {
@@ -218,13 +259,13 @@ function translateHttpError(status: number, serverMessage?: string): string {
     return 'API Key không có quyền truy cập hoặc đã hết hiệu lực. Hãy kiểm tra lại khóa cá nhân.';
   }
   if (status === 404) {
-    return 'Không tìm thấy mô hình AI yêu cầu. Đang thử mô hình dự phòng...';
+    return 'Model AI tạm không khả dụng. Đang tự chuyển model dự phòng...';
   }
   if (status === 429) {
-    return 'Đã vượt quá giới hạn lượt gọi miễn phí. Hãy chờ ít phút rồi thử lại.';
+    return 'Đã chạm giới hạn lượt gọi miễn phí (429). Đang chuyển model hoặc dùng kho có sẵn...';
   }
   if (status >= 500) {
-    return 'Máy chủ Gemini đang bận. Vui lòng thử lại sau vài giây.';
+    return 'Máy chủ AI đang bận. Đang chuyển model dự phòng...';
   }
   return serverMessage
     ? `Không thể kết nối AI: ${serverMessage}`
@@ -263,34 +304,150 @@ function parseSafeJson<T>(raw: string, fallbackErrorMessage: string): T {
     .replace(/\s*```$/i, '')
     .trim();
 
-  try {
-    return JSON.parse(stripped) as T;
-  } catch {
-    // Fallback: tìm khối JSON đầu tiên { ... } hoặc [ ... ] nếu mô hình dự phòng thêm chữ xung quanh
-    const objStart = stripped.indexOf('{');
-    const objEnd = stripped.lastIndexOf('}');
-    const arrStart = stripped.indexOf('[');
-    const arrEnd = stripped.lastIndexOf(']');
-
-    const trySlices: string[] = [];
-    if (objStart !== -1 && objEnd > objStart) {
-      trySlices.push(stripped.slice(objStart, objEnd + 1));
+  const tryParse = (str: string): T | null => {
+    try {
+      return JSON.parse(str) as T;
+    } catch {
+      return null;
     }
-    if (arrStart !== -1 && arrEnd > arrStart) {
-      trySlices.push(stripped.slice(arrStart, arrEnd + 1));
-    }
-    trySlices.sort((a, b) => b.length - a.length);
+  };
 
-    for (const candidate of trySlices) {
-      try {
-        return JSON.parse(candidate) as T;
-      } catch {
-        // tiếp tục thử slice tiếp theo
-      }
-    }
+  const direct = tryParse(stripped);
+  if (direct !== null) return direct;
 
-    throw new GeminiClientError(fallbackErrorMessage);
+  // Sửa trường hợp AI trả dấu gạch chéo đơn trước lệnh LaTeX trong JSON (\frac -> \\frac)
+  const sanitizedBackslashes = stripped.replace(/\\(?!["\\/bfnrtu])/g, '\\\\');
+  const afterFix = tryParse(sanitizedBackslashes);
+  if (afterFix !== null) return afterFix;
+
+  // Fallback: trích xuất khối JSON lớn nhất { ... } hoặc [ ... ]
+  const objStart = stripped.indexOf('{');
+  const objEnd = stripped.lastIndexOf('}');
+  const arrStart = stripped.indexOf('[');
+  const arrEnd = stripped.lastIndexOf(']');
+
+  const trySlices: string[] = [];
+  if (objStart !== -1 && objEnd > objStart) {
+    trySlices.push(stripped.slice(objStart, objEnd + 1));
   }
+  if (arrStart !== -1 && arrEnd > arrStart) {
+    trySlices.push(stripped.slice(arrStart, arrEnd + 1));
+  }
+  trySlices.sort((a, b) => b.length - a.length);
+
+  for (const candidate of trySlices) {
+    const parsed =
+      tryParse(candidate) ?? tryParse(candidate.replace(/\\(?!["\\/bfnrtu])/g, '\\\\'));
+    if (parsed !== null) return parsed;
+  }
+
+  throw new GeminiClientError(fallbackErrorMessage);
+}
+
+/**
+ * Xây dựng payload tương thích 100% với cả Gemini 3.x và Gemma 3.
+ * Với Gemma 3: tự động gộp systemInstruction vào đầu user prompt và bỏ responseSchema/thinkingConfig.
+ */
+function buildRequestBody(params: {
+  model: string;
+  input: string;
+  systemInstruction: string;
+  jsonSchema?: Record<string, unknown>;
+  temperature?: number;
+  maxOutputTokens?: number;
+  thinkingLevel?: ThinkingLevel;
+  includeThinkingConfig?: boolean;
+}): Record<string, unknown> {
+  const isGemma = isGemma3Model(params.model);
+  const generationConfig: Record<string, unknown> = {
+    temperature: params.temperature ?? (isGemma ? 0.45 : params.jsonSchema ? 0.25 : 0.45),
+    topP: 0.9,
+    maxOutputTokens: params.maxOutputTokens ?? 4096,
+  };
+
+  if (isGemma) {
+    const mergedParts: string[] = [];
+    if (params.systemInstruction.trim()) {
+      mergedParts.push(`[HƯỚNG DẪN HỆ THỐNG]\n${params.systemInstruction.trim()}`);
+    }
+    mergedParts.push(params.input.trim());
+    if (params.jsonSchema) {
+      mergedParts.push(
+        `CHỈ TRẢ VỀ DUY NHẤT 1 đối tượng JSON hợp lệ khớp cấu trúc sau (không thêm lời dẫn, không bọc markdown \`\`\`):\n${JSON.stringify(params.jsonSchema)}`
+      );
+    }
+    return {
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: mergedParts.join('\n\n') }],
+        },
+      ],
+      generationConfig,
+    };
+  }
+
+  // Gemini 3.x: hỗ trợ systemInstruction, responseSchema và thinkingConfig
+  if (params.jsonSchema) {
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = normalizeGeminiSchema(params.jsonSchema);
+  }
+
+  if (params.includeThinkingConfig !== false && params.thinkingLevel) {
+    // Một số endpoint flash-lite đời preview chấp nhận thinkingBudget: 0 cho mức minimal
+    if (params.model.includes('flash-lite') && params.thinkingLevel === 'minimal') {
+      generationConfig.thinkingConfig = {
+        thinkingBudget: 0,
+      };
+    } else {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: params.thinkingLevel,
+      };
+    }
+  }
+
+  return {
+    systemInstruction: {
+      parts: [{ text: params.systemInstruction }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: params.input }],
+      },
+    ],
+    generationConfig,
+  };
+}
+
+function createLinkedAbort(parentSignal?: AbortSignal, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  const onParentAbort = () => controller.abort();
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      window.clearTimeout(timer);
+      controller.abort();
+    } else {
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  return {
+    controller,
+    didTimeout: () => timedOut,
+    clearTimeout: () => window.clearTimeout(timer),
+    cleanup: () => {
+      window.clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
 }
 
 async function requestSingleModel(params: {
@@ -300,120 +457,230 @@ async function requestSingleModel(params: {
   systemInstruction: string;
   jsonSchema?: Record<string, unknown>;
   temperature?: number;
+  maxOutputTokens?: number;
+  thinkingLevel?: ThinkingLevel;
+  includeThinkingConfig?: boolean;
   signal?: AbortSignal;
 }): Promise<string> {
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-
-  const forwardAbort = () => controller.abort();
-  if (params.signal) {
-    if (params.signal.aborted) {
-      window.clearTimeout(timeoutId);
-      throw new GeminiClientError('Đã hủy yêu cầu AI.');
-    }
-    params.signal.addEventListener('abort', forwardAbort, { once: true });
+  const linked = createLinkedAbort(params.signal, REQUEST_TIMEOUT_MS);
+  if (params.signal?.aborted) {
+    linked.cleanup();
+    throw new GeminiClientError('Đã hủy yêu cầu AI.');
   }
 
   try {
-    const isGemma = params.model.startsWith('gemma-');
-    const generationConfig: Record<string, unknown> = {
-      temperature: params.temperature ?? (isGemma ? 0.6 : params.jsonSchema ? 0.35 : 0.5),
-      topP: 0.92,
-      maxOutputTokens: 8192,
-    };
-
-    if (params.jsonSchema && !isGemma) {
-      generationConfig.responseMimeType = 'application/json';
-      generationConfig.responseSchema = normalizeGeminiSchema(params.jsonSchema);
-    }
-
-    const body: Record<string, unknown> = {
-      systemInstruction: {
-        parts: [{ text: params.systemInstruction }],
-      },
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text:
-                params.jsonSchema && isGemma
-                  ? `${params.input}\n\nCHỈ TRẢ VỀ DUY NHẤT 1 đối tượng JSON hợp lệ đúng theo cấu trúc schema sau (không thêm lời dẫn, không bọc markdown):\n${JSON.stringify(params.jsonSchema)}`
-                  : params.input,
-            },
-          ],
-        },
-      ],
-      generationConfig,
-    };
+    const body = buildRequestBody({
+      model: params.model,
+      input: params.input,
+      systemInstruction: params.systemInstruction,
+      jsonSchema: params.jsonSchema,
+      temperature: params.temperature,
+      maxOutputTokens: params.maxOutputTokens,
+      thinkingLevel: params.thinkingLevel,
+      includeThinkingConfig: params.includeThinkingConfig,
+    });
 
     const endpoint = `${GEMINI_API_BASE}/${params.model}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
     const response = await fetch(endpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: controller.signal,
+      signal: linked.controller.signal,
     });
 
     const data = (await response.json().catch(() => ({}))) as GeminiGenerateResponse;
 
     if (!response.ok) {
+      const serverMsg = data.error?.message;
+      // Nếu Gemini 3.x từ chối tham số thinkingConfig -> thử lại 1 lần không kèm thinkingConfig trên chính model đó
+      if (
+        response.status === 400 &&
+        params.includeThinkingConfig !== false &&
+        !isGemma3Model(params.model) &&
+        /thinking/i.test(serverMsg ?? '')
+      ) {
+        linked.cleanup();
+        return requestSingleModel({
+          ...params,
+          includeThinkingConfig: false,
+        });
+      }
       throw new GeminiClientError(
-        translateHttpError(response.status, data.error?.message),
+        translateHttpError(response.status, serverMsg),
         response.status
       );
     }
 
     const text = extractOutputText(data);
     if (!text) {
-      throw new GeminiClientError('AI chưa trả về nội dung. Vui lòng thử lại.', 502);
+      throw new GeminiClientError('AI chưa trả về nội dung.', 502);
     }
     return text;
   } catch (err) {
     if (err instanceof GeminiClientError) throw err;
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new GeminiClientError('Yêu cầu AI quá thời gian chờ, đang thử mô hình dự phòng...', 504);
+    if (linked.didTimeout()) {
+      throw new GeminiClientError(`Model ${params.model} quá thời gian chờ (>12s).`, 504);
+    }
+    if (params.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw new GeminiClientError('Đã hủy yêu cầu AI.');
     }
     throw new GeminiClientError(
       err instanceof Error ? `Lỗi kết nối mạng: ${err.message}` : 'Không thể kết nối tới Gemini API.',
       503
     );
   } finally {
-    window.clearTimeout(timeoutId);
-    if (params.signal) {
-      params.signal.removeEventListener('abort', forwardAbort);
-    }
+    linked.cleanup();
   }
 }
 
-function delayWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new GeminiClientError('Đã hủy yêu cầu AI.'));
-      return;
+async function streamSingleModel(params: {
+  model: string;
+  apiKey: string;
+  input: string;
+  systemInstruction: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  thinkingLevel?: ThinkingLevel;
+  includeThinkingConfig?: boolean;
+  onChunk: (delta: string, accumulated: string) => void;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const linked = createLinkedAbort(params.signal, REQUEST_TIMEOUT_MS);
+  if (params.signal?.aborted) {
+    linked.cleanup();
+    throw new GeminiClientError('Đã hủy yêu cầu AI.');
+  }
+
+  let accumulated = '';
+  let receivedFirstChunk = false;
+
+  try {
+    const body = buildRequestBody({
+      model: params.model,
+      input: params.input,
+      systemInstruction: params.systemInstruction,
+      temperature: params.temperature,
+      maxOutputTokens: params.maxOutputTokens,
+      thinkingLevel: params.thinkingLevel,
+      includeThinkingConfig: params.includeThinkingConfig,
+    });
+
+    const endpoint = `${GEMINI_API_BASE}/${params.model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(params.apiKey)}`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: linked.controller.signal,
+    });
+
+    if (!response.ok) {
+      const data = (await response.json().catch(() => ({}))) as GeminiGenerateResponse;
+      const serverMsg = data.error?.message;
+      if (
+        response.status === 400 &&
+        params.includeThinkingConfig !== false &&
+        !isGemma3Model(params.model) &&
+        /thinking/i.test(serverMsg ?? '')
+      ) {
+        linked.cleanup();
+        return streamSingleModel({
+          ...params,
+          includeThinkingConfig: false,
+        });
+      }
+      throw new GeminiClientError(translateHttpError(response.status, serverMsg), response.status);
     }
-    const timer = window.setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      window.clearTimeout(timer);
-      reject(new GeminiClientError('Đã hủy yêu cầu AI.'));
+
+    if (!response.body) {
+      throw new GeminiClientError('Trình duyệt không hỗ trợ đọc luồng phản hồi.', 502);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let sseBuffer = '';
+
+    const processLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) return;
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      try {
+        const parsed = JSON.parse(payload) as GeminiGenerateResponse;
+        const delta = extractStreamDelta(parsed);
+        if (delta) {
+          if (!receivedFirstChunk) {
+            receivedFirstChunk = true;
+            // Đã có token đầu tiên -> tắt bộ đếm timeout TTFB 12s để stream dài không bị ngắt giữa chừng
+            linked.clearTimeout();
+          }
+          accumulated += delta;
+          params.onChunk(delta, accumulated);
+        }
+      } catch {
+        // Bỏ qua chunk SSE không hoàn chỉnh
+      }
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+      const lines = sseBuffer.split(/\r?\n/);
+      sseBuffer = lines.pop() ?? '';
+      for (const line of lines) {
+        processLine(line);
+      }
+    }
+
+    sseBuffer += decoder.decode();
+    if (sseBuffer.trim()) {
+      for (const line of sseBuffer.split(/\r?\n/)) {
+        processLine(line);
+      }
+    }
+
+    if (!accumulated.trim()) {
+      throw new GeminiClientError('AI chưa trả về nội dung.', 502);
+    }
+
+    return accumulated.trim();
+  } catch (err) {
+    if (err instanceof GeminiClientError) {
+      // Nếu đã nhận một phần nội dung rồi bị ngắt do user dừng, giữ lại phần đã stream
+      if (receivedFirstChunk && params.signal?.aborted) {
+        return accumulated;
+      }
+      throw err;
+    }
+    if (linked.didTimeout()) {
+      throw new GeminiClientError(`Model ${params.model} quá thời gian chờ (>12s).`, 504);
+    }
+    if (params.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      if (receivedFirstChunk) return accumulated;
+      throw new GeminiClientError('Đã hủy yêu cầu AI.');
+    }
+    if (receivedFirstChunk) {
+      return accumulated;
+    }
+    throw new GeminiClientError(
+      err instanceof Error ? `Lỗi kết nối mạng: ${err.message}` : 'Không thể kết nối tới Gemini API.',
+      503
+    );
+  } finally {
+    linked.cleanup();
+  }
 }
 
-async function callGeminiInteraction(params: {
+async function callWithFallback(params: {
   apiKey: string;
   input: string;
   systemInstruction: string;
   jsonSchema?: Record<string, unknown>;
   temperature?: number;
+  maxOutputTokens?: number;
+  thinkingLevel?: ThinkingLevel;
   signal?: AbortSignal;
-}): Promise<string> {
+}): Promise<{ text: string; modelUsed: string }> {
   const key = params.apiKey.trim();
   if (!key) {
     throw new GeminiClientError(
@@ -424,22 +691,25 @@ async function callGeminiInteraction(params: {
   let lastError: GeminiClientError | null = null;
   let quotaError: GeminiClientError | null = null;
 
-  for (let i = 0; i < LOCKED_MODEL_FALLBACK_CHAIN.length; i += 1) {
-    const model = LOCKED_MODEL_FALLBACK_CHAIN[i];
+  for (let i = 0; i < MODEL_FALLBACK_CHAIN.length; i += 1) {
+    const model = MODEL_FALLBACK_CHAIN[i];
     if (params.signal?.aborted) {
       throw new GeminiClientError('Đã hủy yêu cầu AI.');
     }
 
     try {
-      return await requestSingleModel({
+      const text = await requestSingleModel({
         model,
         apiKey: key,
         input: params.input,
         systemInstruction: params.systemInstruction,
         jsonSchema: params.jsonSchema,
         temperature: params.temperature,
+        maxOutputTokens: params.maxOutputTokens,
+        thinkingLevel: params.thinkingLevel,
         signal: params.signal,
       });
+      return { text, modelUsed: model };
     } catch (err) {
       const geminiErr =
         err instanceof GeminiClientError
@@ -447,27 +717,24 @@ async function callGeminiInteraction(params: {
           : new GeminiClientError('Không thể kết nối tới mô hình AI.', 503);
       lastError = geminiErr;
 
+      if (params.signal?.aborted) {
+        throw geminiErr;
+      }
+
       if (geminiErr.status === 429 && !quotaError) {
         quotaError = geminiErr;
       }
 
-      // Sai khóa API (401/403 hoặc 400 báo API key sai) thì dừng ngay
-      if (
-        geminiErr.status === 401 ||
-        geminiErr.status === 403 ||
-        /API Key chưa đúng/i.test(geminiErr.message)
-      ) {
+      // Sai API key -> dừng ngay, không fallback lãng phí lượt
+      if (geminiErr.status && isInvalidKeyError(geminiErr.status, geminiErr.message)) {
         throw geminiErr;
       }
 
+      // Gặp 429 / 503 / 500 / 502 / 504 / 404 / 400 không do key -> chuyển ngay model kế tiếp
       if (geminiErr.status && FALLBACK_STATUS_CODES.has(geminiErr.status)) {
-        // Nghỉ ngắn trước khi chuyển mô hình khi gặp 5xx / 429 để tránh dồn request lúc cao điểm
-        const hasNext = i < LOCKED_MODEL_FALLBACK_CHAIN.length - 1;
-        if (hasNext && (geminiErr.status >= 500 || geminiErr.status === 429)) {
-          await delayWithAbort(900, params.signal);
-        }
         continue;
       }
+
       throw geminiErr;
     }
   }
@@ -476,7 +743,87 @@ async function callGeminiInteraction(params: {
     quotaError ??
     lastError ??
     new GeminiClientError(
-      'Tất cả mô hình AI dự phòng đều đang bận hoặc tạm không khả dụng. Vui lòng thử lại sau ít phút.'
+      'Tất cả mô hình Gemini 3.x / Gemma 3 đều đang bận hoặc hết lượt. Vui lòng thử lại sau ít phút.'
+    )
+  );
+}
+
+async function streamWithFallback(params: {
+  apiKey: string;
+  input: string;
+  systemInstruction: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+  thinkingLevel?: ThinkingLevel;
+  onChunk: (delta: string, accumulated: string) => void;
+  signal?: AbortSignal;
+}): Promise<{ text: string; modelUsed: string }> {
+  const key = params.apiKey.trim();
+  if (!key) {
+    throw new GeminiClientError(
+      'Chưa có Gemini API Key. Hãy dán khóa cá nhân trong mục Cài đặt để dùng tính năng AI.'
+    );
+  }
+
+  let lastError: GeminiClientError | null = null;
+  let quotaError: GeminiClientError | null = null;
+
+  for (let i = 0; i < MODEL_FALLBACK_CHAIN.length; i += 1) {
+    const model = MODEL_FALLBACK_CHAIN[i];
+    if (params.signal?.aborted) {
+      throw new GeminiClientError('Đã hủy yêu cầu AI.');
+    }
+
+    let emittedAny = false;
+    try {
+      const text = await streamSingleModel({
+        model,
+        apiKey: key,
+        input: params.input,
+        systemInstruction: params.systemInstruction,
+        temperature: params.temperature,
+        maxOutputTokens: params.maxOutputTokens,
+        thinkingLevel: params.thinkingLevel,
+        onChunk: (delta, accumulated) => {
+          emittedAny = true;
+          params.onChunk(delta, accumulated);
+        },
+        signal: params.signal,
+      });
+      return { text, modelUsed: model };
+    } catch (err) {
+      const geminiErr =
+        err instanceof GeminiClientError
+          ? err
+          : new GeminiClientError('Không thể kết nối tới mô hình AI.', 503);
+      lastError = geminiErr;
+
+      // Nếu đã stream ra chữ hoặc người dùng chủ động bấm Dừng thì dừng luôn, không trộn chữ giữa 2 model
+      if (emittedAny || params.signal?.aborted) {
+        throw geminiErr;
+      }
+
+      if (geminiErr.status === 429 && !quotaError) {
+        quotaError = geminiErr;
+      }
+
+      if (geminiErr.status && isInvalidKeyError(geminiErr.status, geminiErr.message)) {
+        throw geminiErr;
+      }
+
+      if (geminiErr.status && FALLBACK_STATUS_CODES.has(geminiErr.status)) {
+        continue;
+      }
+
+      throw geminiErr;
+    }
+  }
+
+  throw (
+    quotaError ??
+    lastError ??
+    new GeminiClientError(
+      'Tất cả mô hình Gemini 3.x / Gemma 3 đều đang bận hoặc hết lượt. Vui lòng thử lại sau ít phút.'
     )
   );
 }
@@ -497,18 +844,60 @@ function cleanStringList(arr: unknown): string[] {
     : [];
 }
 
+function detectTutorThinkingLevel(
+  subject: SubjectId,
+  question: string,
+  hasWrongContext: boolean
+): ThinkingLevel {
+  const lower = question.toLowerCase();
+  const isEssayGrading =
+    subject === 'van' &&
+    /(chấm bài|nghị luận|viết đoạn|nhận xét bài viết|mở bài|dàn ý chi tiết)/.test(lower);
+  const isHardMath =
+    subject === 'toan' &&
+    question.length > 90 &&
+    /(chứng minh|tìm tham số|tìm m|cực trị|giá trị lớn nhất|giá trị nhỏ nhất|bất đẳng thức|hệ thức vi-ét)/.test(
+      lower
+    );
+
+  if (isEssayGrading || isHardMath) return 'medium';
+  if (hasWrongContext) return 'low';
+  return 'minimal';
+}
+
+function buildCompactLessonContext(ctx: NormalizedTopic): string {
+  const lines = [
+    `Bài: ${ctx.name} (${SUBJECTS[ctx.subject].shortName} ${ctx.grade} - ${ctx.category})`,
+  ];
+  if (ctx.definition?.trim()) {
+    lines.push(`Ý chính: ${ctx.definition.trim().slice(0, 220)}`);
+  }
+  if (ctx.formulas.length > 0) {
+    lines.push(`Công thức: ${ctx.formulas.slice(0, 3).join(' | ').slice(0, 260)}`);
+  }
+  if (ctx.examTraps && ctx.examTraps.length > 0) {
+    lines.push(`Bẫy: ${ctx.examTraps.slice(0, 2).join(' ; ').slice(0, 180)}`);
+  }
+  if (ctx.commonErrors && ctx.commonErrors.length > 0) {
+    lines.push(`Lỗi hay sai: ${ctx.commonErrors.slice(0, 2).join(' ; ').slice(0, 160)}`);
+  }
+  return lines.join('\n');
+}
+
 export async function testGeminiConnection(
   apiKey: string,
   signal?: AbortSignal
-): Promise<boolean> {
-  const result = await callGeminiInteraction({
+): Promise<{ ok: boolean; modelUsed: string }> {
+  const result = await callWithFallback({
     apiKey,
     input: 'Trả lời đúng một từ: OK',
-    systemInstruction: 'Chỉ trả lời ngắn gọn đúng một từ.',
+    systemInstruction: 'Chỉ trả lời đúng một từ OK.',
     temperature: 0,
+    maxOutputTokens: 16,
+    thinkingLevel: 'minimal',
     signal,
   });
-  return result.trim().length > 0;
+  return { ok: result.text.trim().length > 0, modelUsed: result.modelUsed };
 }
 
 export async function enrichTopicWithAI(
@@ -517,81 +906,78 @@ export async function enrichTopicWithAI(
   signal?: AbortSignal
 ): Promise<AIEnrichedTopicContent> {
   const subjectName = SUBJECTS[topic.subject].name;
-  const prompt = `
-Hãy biên soạn nội dung chi tiết, súc tích và chuẩn xác cho bài học sau bám sát hệ thống SGK Chương trình GDPT 2018 (NXB Giáo dục Việt Nam):
-- Môn: ${subjectName} (Lớp ${topic.grade})
-- Mạch kiến thức / Chủ đề: ${topic.category} / ${topic.subcategory}
-- Tên bài học: ${topic.name}
+  const prompt = `Biên soạn ngắn gọn bài "${topic.name}" (${subjectName} lớp ${topic.grade}, ${topic.category}/${topic.subcategory}) chuẩn SGK GDPT 2018.
+Công thức Toán/Lý/Hóa dùng $...$. Điền đủ các trường JSON, selfCheck chỉ 1 đáp án đúng.`.trim();
 
-Yêu cầu bắt buộc:
-1. Ngôn ngữ 100% tiếng Việt tự nhiên, ngắn gọn, dễ hiểu với học sinh THCS lớp ${topic.grade}.
-2. Mọi công thức Toán, Lý, Hóa viết đúng cú pháp KaTeX ($...$ hoặc $$...$$). Với Ngữ văn/Tiếng Anh, trường formulas ghi các cấu trúc, sơ đồ dàn ý hoặc mẫu câu trọng tâm.
-3. Điền đầy đủ: objectives, summary, keyPoints, formulas, formulaExplain, conditions, example, method, commonErrors, examTraps, memoryTip, selfCheck (chỉ 1 đáp án đúng duy nhất).
-`.trim();
-
-  const rawJson = await callGeminiInteraction({
-    apiKey,
-    input: prompt,
-    systemInstruction:
-      'Bạn là giáo viên cốt cán THCS tại Việt Nam, biên soạn học liệu bám sát SGK GDPT 2018. Tự kiểm tra tính chính xác của công thức, lời giải và đáp án trắc nghiệm trước khi trả JSON.',
-    jsonSchema: {
-      type: 'object',
-      properties: {
-        objectives: { type: 'array', items: { type: 'string' } },
-        summary: { type: 'string' },
-        keyPoints: { type: 'array', items: { type: 'string' } },
-        formulas: { type: 'array', items: { type: 'string' } },
-        formulaExplain: { type: 'string' },
-        conditions: { type: 'string' },
-        example: {
+  const { text: rawJson } = await runSerialized(
+    () =>
+      callWithFallback({
+        apiKey,
+        input: prompt,
+        systemInstruction:
+          'Giáo viên cốt cán THCS Việt Nam. Trả JSON súc tích, chính xác tuyệt đối, tiếng Việt tự nhiên.',
+        thinkingLevel: 'low',
+        maxOutputTokens: 3200,
+        jsonSchema: {
           type: 'object',
           properties: {
-            prompt: { type: 'string' },
-            solution: { type: 'string' },
-          },
-          required: ['prompt', 'solution'],
-        },
-        method: { type: 'array', items: { type: 'string' } },
-        commonErrors: { type: 'array', items: { type: 'string' } },
-        examTraps: { type: 'array', items: { type: 'string' } },
-        selfCheck: {
-          type: 'object',
-          properties: {
-            question: { type: 'string' },
-            options: {
+            objectives: { type: 'array', items: { type: 'string' } },
+            summary: { type: 'string' },
+            keyPoints: { type: 'array', items: { type: 'string' } },
+            formulas: { type: 'array', items: { type: 'string' } },
+            formulaExplain: { type: 'string' },
+            conditions: { type: 'string' },
+            example: {
               type: 'object',
               properties: {
-                A: { type: 'string' },
-                B: { type: 'string' },
-                C: { type: 'string' },
-                D: { type: 'string' },
+                prompt: { type: 'string' },
+                solution: { type: 'string' },
               },
-              required: ['A', 'B', 'C', 'D'],
+              required: ['prompt', 'solution'],
             },
-            answer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-            explanation: { type: 'string' },
+            method: { type: 'array', items: { type: 'string' } },
+            commonErrors: { type: 'array', items: { type: 'string' } },
+            examTraps: { type: 'array', items: { type: 'string' } },
+            selfCheck: {
+              type: 'object',
+              properties: {
+                question: { type: 'string' },
+                options: {
+                  type: 'object',
+                  properties: {
+                    A: { type: 'string' },
+                    B: { type: 'string' },
+                    C: { type: 'string' },
+                    D: { type: 'string' },
+                  },
+                  required: ['A', 'B', 'C', 'D'],
+                },
+                answer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+                explanation: { type: 'string' },
+              },
+              required: ['question', 'options', 'answer', 'explanation'],
+            },
+            memoryTip: { type: 'string' },
           },
-          required: ['question', 'options', 'answer', 'explanation'],
+          required: [
+            'objectives',
+            'summary',
+            'keyPoints',
+            'formulas',
+            'formulaExplain',
+            'conditions',
+            'example',
+            'method',
+            'commonErrors',
+            'examTraps',
+            'selfCheck',
+            'memoryTip',
+          ],
         },
-        memoryTip: { type: 'string' },
-      },
-      required: [
-        'objectives',
-        'summary',
-        'keyPoints',
-        'formulas',
-        'formulaExplain',
-        'conditions',
-        'example',
-        'method',
-        'commonErrors',
-        'examTraps',
-        'selfCheck',
-        'memoryTip',
-      ],
-    },
-    signal,
-  });
+        signal,
+      }),
+    signal
+  );
 
   const parsed = parseSafeJson<Partial<AIEnrichedTopicContent>>(
     rawJson,
@@ -630,73 +1016,74 @@ Yêu cầu bắt buộc:
 }
 
 /**
- * Tạo đề thi thử AI chuẩn cấu trúc thi vào lớp 10 (Toán, Tiếng Anh, Ngữ văn)
- * hoặc Ôn tập kiểm tra định kì (KHTN) với JSON Schema ép cứng.
+ * Tạo đề thi thử AI theo lô gọn (tối đa 5–10 câu/lần) nhằm tránh 429 và giảm tối đa độ trễ.
  */
 export async function generateAIExamBundle(params: {
   apiKey: string;
   subject: SubjectId;
-  count: 5 | 10 | 15;
+  count: number;
   difficulty: 'de' | 'trung_binh' | 'kho';
+  avoidQuestions?: string[];
+  includeLiteratureContext?: boolean;
   signal?: AbortSignal;
 }): Promise<GeneratedAIExamBundle> {
+  const safeCount = Math.min(10, Math.max(1, Math.round(params.count)));
   const blueprint = EXAM_BLUEPRINTS[params.subject];
   const subjectName = SUBJECTS[params.subject].name;
   const diffLabel =
     params.difficulty === 'de'
-      ? 'Cơ bản (nhận biết – thông hiểu)'
+      ? 'cơ bản'
       : params.difficulty === 'kho'
-      ? 'Vận dụng cao (phân loại vào trường top / chuyên nhẹ)'
-      : 'Chuẩn đề thi chính thức (thông hiểu – vận dụng)';
+      ? 'vận dụng cao'
+      : 'chuẩn thi 10';
 
-  const isLiterature = params.subject === 'van';
+  const isLiterature = params.subject === 'van' && params.includeLiteratureContext !== false;
+  const avoidNote =
+    params.avoidQuestions && params.avoidQuestions.length > 0
+      ? `Không lặp ý: ${params.avoidQuestions
+          .slice(0, 8)
+          .map((q) => q.slice(0, 48))
+          .join(' | ')}.`
+      : '';
 
-  const prompt = `
-Hãy biên soạn một đề ${isLiterature ? 'thi thử Ngữ văn vào lớp 10 theo chuẩn GDPT 2018' : params.subject === 'khtn' ? 'ôn tập kiểm tra định kì môn KHTN lớp 9' : `thi thử tuyển sinh vào lớp 10 môn ${subjectName}`}.
-- Số lượng câu hỏi trắc nghiệm: đúng ${params.count} câu.
-- Mức độ: ${diffLabel}.
-- Mỗi câu có đúng 4 lựa chọn A, B, C, D rõ ràng, CHỈ CÓ DUY NHẤT 1 ĐÁP ÁN ĐÚNG.
-- Mọi công thức Toán, Lý, Hóa dùng cú pháp KaTeX ($...$).
-- Trường "section" ghi rõ dạng bài/mạch kiến thức trong ma trận đề.
-- Trường "explanation" trình bày ngắn gọn từng bước giải và cảnh báo bẫy dễ sai (nếu có).
-- Trường "topicTag" ghi tên chuyên đề ngắn gọn.
-${
-  isLiterature
-    ? `- BẮT BUỘC cung cấp "readingPassage" là ngữ liệu ngoài SGK (6–12 dòng thơ hoặc đoạn văn xuôi ~120–180 chữ) và đặt các câu hỏi Đọc hiểu xoay quanh chính ngữ liệu đó.
-- BẮT BUỘC cung cấp "essayGuide" gồm 1 đề viết đoạn văn Nghị luận xã hội (~200 chữ) và 1 đề viết đoạn văn Nghị luận văn học (phân tích nội dung/nghệ thuật của ngữ liệu), mỗi đề có 3 ý dàn ý ngắn.`
-    : ''
-}
-`.trim();
+  const prompt = [
+    `Tạo đúng ${safeCount} câu trắc nghiệm ${subjectName} (lớp 9, mức ${diffLabel}).`,
+    `Mỗi câu gồm 4 lựa chọn A/B/C/D (1 đáp án đúng), explanation ngắn gọn dưới 2 câu, công thức dùng $...$.`,
+    isLiterature
+      ? 'Bắt buộc có readingPassage (6-10 dòng thơ hoặc ~110 từ ngoài SGK) và essayGuide (NLXH ~200 chữ + NLVH, mỗi đề 3 ý dàn ý ngắn).'
+      : '',
+    avoidNote,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const questionItemSchema = {
+    type: 'object',
+    properties: {
+      question: { type: 'string' },
+      options: {
+        type: 'object',
+        properties: {
+          A: { type: 'string' },
+          B: { type: 'string' },
+          C: { type: 'string' },
+          D: { type: 'string' },
+        },
+        required: ['A', 'B', 'C', 'D'],
+      },
+      answer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+      explanation: { type: 'string' },
+      section: { type: 'string' },
+    },
+    required: ['question', 'options', 'answer', 'explanation'],
+  };
 
   const schema: Record<string, unknown> = isLiterature
     ? {
         type: 'object',
         properties: {
           readingPassage: { type: 'string' },
-          questions: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                section: { type: 'string' },
-                question: { type: 'string' },
-                options: {
-                  type: 'object',
-                  properties: {
-                    A: { type: 'string' },
-                    B: { type: 'string' },
-                    C: { type: 'string' },
-                    D: { type: 'string' },
-                  },
-                  required: ['A', 'B', 'C', 'D'],
-                },
-                answer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-                explanation: { type: 'string' },
-                topicTag: { type: 'string' },
-              },
-              required: ['section', 'question', 'options', 'answer', 'explanation', 'topicTag'],
-            },
-          },
+          questions: { type: 'array', items: questionItemSchema },
           essayGuide: {
             type: 'object',
             properties: {
@@ -713,50 +1100,28 @@ ${
     : {
         type: 'object',
         properties: {
-          questions: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                section: { type: 'string' },
-                question: { type: 'string' },
-                options: {
-                  type: 'object',
-                  properties: {
-                    A: { type: 'string' },
-                    B: { type: 'string' },
-                    C: { type: 'string' },
-                    D: { type: 'string' },
-                  },
-                  required: ['A', 'B', 'C', 'D'],
-                },
-                answer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-                explanation: { type: 'string' },
-                topicTag: { type: 'string' },
-              },
-              required: ['section', 'question', 'options', 'answer', 'explanation', 'topicTag'],
-            },
-          },
+          questions: { type: 'array', items: questionItemSchema },
         },
         required: ['questions'],
       };
 
-  const systemInstruction = `Bạn là hội đồng ra đề ${
-    params.subject === 'khtn'
-      ? 'kiểm tra định kì THCS theo SGK GDPT 2018'
-      : 'thi tuyển sinh vào lớp 10 theo Chương trình GDPT 2018 của Việt Nam'
-  }.
-${blueprint.systemGuide}
-Kiểm tra thật kỹ tính chính xác của từng đáp án trước khi xuất JSON đúng schema.`;
+  const thinkingLevel: ThinkingLevel =
+    params.subject === 'van' || params.difficulty === 'kho' ? 'low' : 'minimal';
 
-  const rawJson = await callGeminiInteraction({
-    apiKey: params.apiKey,
-    input: prompt,
-    systemInstruction,
-    jsonSchema: schema,
-    temperature: 0.35,
-    signal: params.signal,
-  });
+  const { text: rawJson, modelUsed } = await runSerialized(
+    () =>
+      callWithFallback({
+        apiKey: params.apiKey,
+        input: prompt,
+        systemInstruction: `Hội đồng ra đề GDPT 2018. ${blueprint.systemGuide} Xuất JSON đúng schema, ngắn gọn, không lan man.`,
+        jsonSchema: schema,
+        temperature: 0.3,
+        maxOutputTokens: safeCount <= 5 ? 2400 : 3800,
+        thinkingLevel,
+        signal: params.signal,
+      }),
+    params.signal
+  );
 
   const parsed = parseSafeJson<{
     readingPassage?: string;
@@ -774,20 +1139,28 @@ Kiểm tra thật kỹ tính chính xác của từng đáp án trước khi xu�
     throw new GeminiClientError('AI chưa trả về câu hỏi nào. Vui lòng thử lại.');
   }
 
-  const questions: AIExamQuestion[] = rawQuestions.slice(0, params.count).map((obj, idx) => ({
-    id: `ai_${params.subject}_${Date.now()}_${idx}`,
-    section: typeof obj.section === 'string' ? obj.section.trim() : undefined,
-    question: typeof obj.question === 'string' ? obj.question.trim() : '',
-    options: {
-      A: obj.options?.A?.trim() ?? '',
-      B: obj.options?.B?.trim() ?? '',
-      C: obj.options?.C?.trim() ?? '',
-      D: obj.options?.D?.trim() ?? '',
-    },
-    answer: normalizeOptionKey(obj.answer),
-    explanation: typeof obj.explanation === 'string' ? obj.explanation.trim() : '',
-    topicTag: typeof obj.topicTag === 'string' ? obj.topicTag.trim() : subjectName,
-  }));
+  const stamp = Date.now();
+  const questions: AIExamQuestion[] = rawQuestions
+    .filter((obj) => Boolean(obj?.question?.trim()) && Boolean(obj?.options?.A))
+    .slice(0, safeCount)
+    .map((obj, idx) => ({
+      id: `ai_${params.subject}_${stamp}_${idx}`,
+      section: typeof obj.section === 'string' ? obj.section.trim() : undefined,
+      question: obj.question!.trim(),
+      options: {
+        A: obj.options?.A?.trim() ?? '',
+        B: obj.options?.B?.trim() ?? '',
+        C: obj.options?.C?.trim() ?? '',
+        D: obj.options?.D?.trim() ?? '',
+      },
+      answer: normalizeOptionKey(obj.answer),
+      explanation: typeof obj.explanation === 'string' ? obj.explanation.trim() : '',
+      topicTag: typeof obj.topicTag === 'string' ? obj.topicTag.trim() : subjectName,
+    }));
+
+  if (questions.length === 0) {
+    throw new GeminiClientError('AI chưa trả về câu hỏi hợp lệ. Vui lòng thử lại.');
+  }
 
   const essayGuide: LiteratureEssayGuide | undefined =
     isLiterature && parsed.essayGuide?.nlxhPrompt
@@ -807,12 +1180,10 @@ Kiểm tra thật kỹ tính chính xác của từng đáp án trước khi xu�
         : undefined,
     essayGuide,
     blueprintTitle: blueprint.title,
+    modelUsed,
   };
 }
 
-/**
- * Wrapper tương thích ngược trả về mảng AIExamQuestion[].
- */
 export async function generateAIExam(params: {
   apiKey: string;
   subject: SubjectId;
@@ -825,7 +1196,7 @@ export async function generateAIExam(params: {
 }
 
 /**
- * Tạo bộ thẻ Flashcard LÝ THUYẾT thuần túy (ép JSON Schema, không sinh bài tập dài).
+ * Tạo bộ thẻ Flashcard LÝ THUYẾT thuần túy (1 lần gọi gọn, tối đa 10 thẻ, không bài tập dài).
  */
 export async function generateTheoryFlashcards(params: {
   apiKey: string;
@@ -833,51 +1204,56 @@ export async function generateTheoryFlashcards(params: {
   grade: GradeLevel;
   topicFocus: string;
   count?: number;
+  avoidFronts?: string[];
   signal?: AbortSignal;
 }): Promise<AITheoryFlashcard[]> {
   const subjectName = SUBJECTS[params.subject].name;
-  const count = Math.min(12, Math.max(3, params.count ?? 6));
+  const count = Math.min(10, Math.max(3, params.count ?? 5));
+  const avoidNote =
+    params.avoidFronts && params.avoidFronts.length > 0
+      ? `Không lặp thẻ: ${params.avoidFronts.slice(0, 8).map((s) => s.slice(0, 32)).join(' | ')}.`
+      : '';
 
-  const prompt = `
-Hãy tạo đúng ${count} thẻ ghi nhớ (Flashcard) CHUYÊN BIỆT CHO LÝ THUYẾT:
-- Môn: ${subjectName} (Lớp ${params.grade})
-- Chủ đề: ${params.topicFocus}
+  const prompt = [
+    `Tạo đúng ${count} thẻ Flashcard LÝ THUYẾT: ${subjectName} lớp ${params.grade} — "${params.topicFocus}".`,
+    `Chỉ định nghĩa, công thức ($...$), quy tắc, từ vựng hoặc bẫy lý thuyết. KHÔNG ra bài tập hay A/B/C/D.`,
+    `front: 1 dòng. back: tối đa 3 dòng. memoryTip: 1 câu ngắn.`,
+    avoidNote,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-QUY TẮC TUYỆT ĐỐI:
-1. CHỈ tạo thẻ: định nghĩa ngắn, công thức cốt lõi, quy tắc, cấu trúc ngữ pháp, từ vựng trọng tâm hoặc bẫy lý thuyết cần tránh.
-2. TUYỆT ĐỐI KHÔNG đưa đề bài tập tính toán dài dòng hay câu trắc nghiệm A/B/C/D vào Flashcard.
-3. "front": Tên khái niệm / công thức cần nhớ / câu hỏi gợi nhớ rất ngắn (1–2 dòng).
-4. "back": Định nghĩa / công thức chuẩn KaTeX ($...$) / quy tắc cốt lõi súc tích (tối đa 3–4 dòng).
-5. "memoryTip": Đúng 1 câu mẹo nhớ nhanh hoặc bẫy lý thuyết ngắn gọn.
-`.trim();
-
-  const rawJson = await callGeminiInteraction({
-    apiKey: params.apiKey,
-    input: prompt,
-    systemInstruction:
-      'Bạn là chuyên gia thiết kế thẻ Flashcard ghi nhớ nhanh chuẩn chương trình GDPT 2018 Việt Nam. Xuất JSON đúng schema, ưu tiên ngắn gọn, trực quan, chuẩn KaTeX.',
-    jsonSchema: {
-      type: 'object',
-      properties: {
-        cards: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              deckName: { type: 'string' },
-              front: { type: 'string' },
-              back: { type: 'string' },
-              memoryTip: { type: 'string' },
+  const { text: rawJson } = await runSerialized(
+    () =>
+      callWithFallback({
+        apiKey: params.apiKey,
+        input: prompt,
+        systemInstruction: 'Thiết kế Flashcard ghi nhớ nhanh chuẩn GDPT 2018 Việt Nam. Xuất JSON đúng schema, ngắn gọn.',
+        jsonSchema: {
+          type: 'object',
+          properties: {
+            cards: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  front: { type: 'string' },
+                  back: { type: 'string' },
+                  memoryTip: { type: 'string' },
+                },
+                required: ['front', 'back', 'memoryTip'],
+              },
             },
-            required: ['deckName', 'front', 'back', 'memoryTip'],
           },
+          required: ['cards'],
         },
-      },
-      required: ['cards'],
-    },
-    temperature: 0.35,
-    signal: params.signal,
-  });
+        temperature: 0.35,
+        maxOutputTokens: 2000,
+        thinkingLevel: 'minimal',
+        signal: params.signal,
+      }),
+    params.signal
+  );
 
   const parsed = parseSafeJson<{ cards?: Array<Partial<AITheoryFlashcard>> }>(
     rawJson,
@@ -898,23 +1274,89 @@ QUY TẮC TUYỆT ĐỐI:
     .filter((c) => Boolean(c.front?.trim()) && Boolean(c.back?.trim()))
     .slice(0, count)
     .map((c) => ({
-      deckName: c.deckName?.trim() || `${SUBJECTS[params.subject].shortName} ${params.grade} · ${params.topicFocus}`,
+      deckName: `${SUBJECTS[params.subject].shortName} ${params.grade} · ${params.topicFocus}`,
       front: c.front!.trim(),
       back: c.back!.trim(),
       memoryTip: c.memoryTip?.trim() ?? '',
     }));
 }
 
-export const TUTOR_SYSTEM_PROMPT = `Bạn là gia sư THCS thông minh, thân thiện tại Việt Nam (phong cách Socratic + Step-by-step), nắm vững Chương trình GDPT 2018 (Toán, Ngữ văn, Tiếng Anh, KHTN lớp 6–9) và cấu trúc đề thi tuyển sinh vào lớp 10.
+export const TUTOR_SYSTEM_PROMPT = `Bạn là gia sư THCS thân thiện tại Việt Nam, nắm vững Chương trình GDPT 2018 (Toán, Ngữ văn, Tiếng Anh, KHTN lớp 6–9) và đề thi tuyển sinh vào lớp 10.
+Quy tắc BẮT BUỘC:
+1. Vào thẳng trọng tâm, ngắn gọn, dễ đọc trên điện thoại.
+2. Khi giải bài/giải thích, trình bày theo 3 ý:
+   - **1. Hướng giải nhanh**: chốt ý tưởng/đáp án trong 1–2 câu.
+   - **2. Các bước chi tiết**: gạch đầu dòng rõ ràng, công thức dùng KaTeX $...$ hoặc $$...$$.
+   - **3. Bẫy hay sai**: 1 lưu ý đắt giá tránh mất điểm.
+3. Nếu thiếu dữ kiện, trả lời phần chắc chắn và hỏi lại đúng 1 câu gợi mở.`;
 
-Quy tắc trả lời BẮT BUỘC:
-1. Đi thẳng vào trọng tâm, súc tích, dễ đọc trên điện thoại. Không mở đầu xã giao dài dòng.
-2. Khi giải bài hoặc giải thích kiến thức, LUÔN trình bày gọn theo đúng 3 bước:
-   - **1. Chốt hướng giải nhanh**: nêu ý tưởng chính / phương pháp / đáp án trong 1–2 câu rõ ràng.
-   - **2. Lời giải chi tiết từng bước**: gạch đầu dòng ngắn gọn, dễ theo dõi; công thức Toán, Lý, Hóa viết chuẩn LaTeX KaTeX ($...$ hoặc $$...$$).
-   - **3. Cảnh báo bẫy đề hay sai**: đúng 1–2 lưu ý đắt giá giúp không mất điểm oan khi đi thi vào 10.
-3. Nếu học sinh hỏi từ một bài học hoặc câu làm sai cụ thể, hãy phân tích TRÚNG chỗ học sinh dễ nhầm lẫn ngay ở bước 1.
-4. Nếu câu hỏi còn thiếu dữ kiện, trả lời phần chắc chắn nhất rồi hỏi lại đúng 1 câu gợi mở.`;
+function buildTutorInput(params: {
+  subject: SubjectId;
+  history: TutorMessage[];
+  question: string;
+  lessonContext?: NormalizedTopic | null;
+  wrongQuestionContext?: WrongQuestionContext | null;
+}): string {
+  const subjectName = SUBJECTS[params.subject].name;
+  // Sliding window: tối đa 6 tin nhắn gần nhất để giảm token & tăng tốc độ phản hồi
+  const recentHistory = params.history.slice(-MAX_CHAT_HISTORY_MESSAGES);
+  const historyText = recentHistory
+    .map((m) => `${m.role === 'user' ? 'HS' : 'GS'}: ${m.content.slice(0, 600)}`)
+    .join('\n');
+
+  const contextParts: string[] = [];
+  if (params.lessonContext) {
+    contextParts.push(buildCompactLessonContext(params.lessonContext));
+  }
+  if (params.wrongQuestionContext) {
+    const wq = params.wrongQuestionContext;
+    contextParts.push(
+      `Câu sai: ${wq.question.slice(0, 320)}${wq.chosenAnswer ? ` | Chọn: ${wq.chosenAnswer}` : ''}${wq.correctAnswer ? ` | Đúng: ${wq.correctAnswer}` : ''}`
+    );
+  }
+
+  const contextBlock = contextParts.length > 0 ? `[Ngữ cảnh]\n${contextParts.join('\n')}\n\n` : '';
+  return historyText
+    ? `${contextBlock}[Lịch sử gần nhất]\n${historyText}\n\nCâu hỏi (${subjectName}): ${params.question}`
+    : `${contextBlock}Câu hỏi (${subjectName}): ${params.question}`;
+}
+
+/**
+ * Streaming Gia sư AI (< 0.8s TTFT với thinkingLevel tối thiểu cho chat ngắn).
+ */
+export async function askTutorAIStream(params: {
+  apiKey: string;
+  subject: SubjectId;
+  history: TutorMessage[];
+  question: string;
+  lessonContext?: NormalizedTopic | null;
+  wrongQuestionContext?: WrongQuestionContext | null;
+  thinkingLevel?: ThinkingLevel;
+  onChunk: (delta: string, accumulated: string) => void;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const subjectName = SUBJECTS[params.subject].name;
+  const input = buildTutorInput(params);
+  const thinkingLevel =
+    params.thinkingLevel ??
+    detectTutorThinkingLevel(
+      params.subject,
+      params.question,
+      Boolean(params.wrongQuestionContext)
+    );
+
+  const { text } = await streamWithFallback({
+    apiKey: params.apiKey,
+    input,
+    systemInstruction: `${TUTOR_SYSTEM_PROMPT}\nMôn: ${subjectName}.`,
+    temperature: 0.4,
+    maxOutputTokens: 2048,
+    thinkingLevel,
+    onChunk: params.onChunk,
+    signal: params.signal,
+  });
+  return text;
+}
 
 export async function askTutorAI(params: {
   apiKey: string;
@@ -923,72 +1365,63 @@ export async function askTutorAI(params: {
   question: string;
   lessonContext?: NormalizedTopic | null;
   wrongQuestionContext?: WrongQuestionContext | null;
+  thinkingLevel?: ThinkingLevel;
   signal?: AbortSignal;
 }): Promise<string> {
   const subjectName = SUBJECTS[params.subject].name;
-  const recentHistory = params.history.slice(-6);
-
-  const historyText = recentHistory
-    .map((m) => `${m.role === 'user' ? 'Học sinh' : 'Gia sư'}: ${m.content}`)
-    .join('\n\n');
-
-  const contextLines: string[] = [];
-  if (params.lessonContext) {
-    const ctx = params.lessonContext;
-    const ctxSubject = SUBJECTS[ctx.subject].name;
-    contextLines.push(
-      `Ngữ cảnh bài học đang mở:`,
-      `- Môn: ${ctxSubject} (Lớp ${ctx.grade})`,
-      `- Chủ đề: ${ctx.category} / ${ctx.subcategory}`,
-      `- Tên bài: ${ctx.name}`
+  const input = buildTutorInput(params);
+  const thinkingLevel =
+    params.thinkingLevel ??
+    detectTutorThinkingLevel(
+      params.subject,
+      params.question,
+      Boolean(params.wrongQuestionContext)
     );
-    if (ctx.definition.trim()) {
-      contextLines.push(`- Định nghĩa cốt lõi: ${ctx.definition.trim()}`);
-    }
-    if (ctx.formulas.length > 0) {
-      contextLines.push(`- Công thức / Quy tắc trọng tâm: ${ctx.formulas.join(' | ')}`);
-    }
-    if (ctx.examTraps && ctx.examTraps.length > 0) {
-      contextLines.push(`- Bẫy đề cần chú ý: ${ctx.examTraps.join(' ; ')}`);
-    }
-    if (ctx.commonErrors && ctx.commonErrors.length > 0) {
-      contextLines.push(`- Lỗi học sinh hay sai: ${ctx.commonErrors.join(' ; ')}`);
-    }
-  }
 
-  if (params.wrongQuestionContext) {
-    const wq = params.wrongQuestionContext;
-    contextLines.push(
-      `Ngữ cảnh câu hỏi học sinh vừa làm sai:`,
-      `- Câu hỏi: ${wq.question}`
-    );
-    if (wq.chosenAnswer) {
-      contextLines.push(`- Học sinh chọn: ${wq.chosenAnswer}`);
-    }
-    if (wq.correctAnswer) {
-      contextLines.push(`- Đáp án đúng: ${wq.correctAnswer}`);
-    }
-    if (wq.explanation) {
-      contextLines.push(`- Giải thích gốc: ${wq.explanation}`);
-    }
-  }
-
-  const contextBlock = contextLines.length > 0 ? `${contextLines.join('\n')}\n\n` : '';
-
-  const input = historyText
-    ? `${contextBlock}Lịch sử trao đổi gần đây:\n${historyText}\n\nCâu hỏi mới của học sinh (${subjectName}):\n${params.question}`
-    : `${contextBlock}Câu hỏi của học sinh (${subjectName}):\n${params.question}`;
-
-  return callGeminiInteraction({
+  const { text } = await callWithFallback({
     apiKey: params.apiKey,
     input,
-    systemInstruction: `${TUTOR_SYSTEM_PROMPT}\nMôn đang trao đổi: ${subjectName}.`,
-    temperature: 0.45,
+    systemInstruction: `${TUTOR_SYSTEM_PROMPT}\nMôn: ${subjectName}.`,
+    temperature: 0.4,
+    maxOutputTokens: 2048,
+    thinkingLevel,
     signal: params.signal,
   });
+  return text;
 }
 
-/* ===== AI TẠO NỘI DUNG ĐA DẠNG CHO TRUNG TÂM TRÒ CHƠI ===== */
+/**
+ * Streaming giải thích nhanh đáp án (dùng cho nút giải thích trong bài luyện đề).
+ */
+export async function explainAnswerStream(params: {
+  apiKey: string;
+  subject: SubjectId;
+  question: string;
+  chosenAnswer?: string;
+  correctAnswer: string;
+  baseExplanation?: string;
+  onChunk: (delta: string, accumulated: string) => void;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const input = `Câu hỏi (${SUBJECTS[params.subject].shortName}): ${params.question}
+Học sinh chọn: ${params.chosenAnswer || 'bỏ trống'} | Đáp án đúng: ${params.correctAnswer}
+${params.baseExplanation ? `Gợi ý gốc: ${params.baseExplanation.slice(0, 220)}` : ''}
+Giải thích ngắn gọn dễ hiểu trong 3–4 dòng, công thức dùng $...$.`;
+
+  const { text } = await streamWithFallback({
+    apiKey: params.apiKey,
+    input,
+    systemInstruction: 'Gia sư THCS Việt Nam. Trả lời cực gọn, đúng trọng tâm, chuẩn KaTeX $...$.',
+    temperature: 0.3,
+    maxOutputTokens: 600,
+    thinkingLevel: 'minimal',
+    onChunk: params.onChunk,
+    signal: params.signal,
+  });
+  return text;
+}
+
+/* ===== AI TẠO NỘI DUNG NHANH CHO TRUNG TÂM TRÒ CHƠI (BATCH 5–10 CÂU, 1 LẦN GỌI) ===== */
 
 export interface AIGameSpeedQuestion {
   id: string;
@@ -1035,60 +1468,62 @@ export async function generateSpeedGameQuestions(params: {
   apiKey: string;
   subject: SubjectId | 'all';
   count?: number;
+  avoidQuestions?: string[];
   signal?: AbortSignal;
 }): Promise<AIGameSpeedQuestion[]> {
-  const count = Math.min(12, Math.max(4, params.count ?? 8));
+  const count = Math.min(10, Math.max(4, params.count ?? 5));
   const scopeLabel =
-    params.subject === 'all'
-      ? 'tổng hợp cả 4 môn (Toán, Ngữ văn, Tiếng Anh, KHTN)'
-      : `môn ${SUBJECTS[params.subject].name}`;
+    params.subject === 'all' ? 'cả 4 môn Toán, Văn, Anh, KHTN' : SUBJECTS[params.subject].name;
+  const avoidNote =
+    params.avoidQuestions && params.avoidQuestions.length > 0
+      ? `Tránh lặp: ${params.avoidQuestions.slice(0, 6).map((q) => q.slice(0, 36)).join(' | ')}.`
+      : '';
 
-  const prompt = `Hãy soạn đúng ${count} câu hỏi trắc nghiệm nhanh (phù hợp trò chơi phản xạ 60 giây) theo Chương trình GDPT 2018 THCS (lớp 6–9, trọng tâm ôn thi vào 10) cho ${scopeLabel}.
+  const prompt = `Tạo đúng ${count} câu trắc nghiệm nhanh GDPT 2018 (${scopeLabel}).
+Câu hỏi ngắn 1 dòng, công thức $...$, explanation dưới 2 câu. subject: "toan"|"van"|"english"|"khtn". ${avoidNote}`.trim();
 
-Yêu cầu:
-- Câu hỏi ngắn gọn (1–2 dòng), dễ đọc nhanh trên điện thoại.
-- Đa dạng dạng bài, không lặp lại các câu quá cơ bản hay khuôn mẫu.
-- Công thức Toán/Lý/Hóa viết bằng LaTeX KaTeX trong dấu $...$.
-- Trường "subject" chỉ được là một trong 4 giá trị: "toan", "van", "english", "khtn".
-- Trường "explanation" ngắn gọn đúng 1–2 câu tiếng Việt dễ hiểu.`.trim();
-
-  const rawJson = await callGeminiInteraction({
-    apiKey: params.apiKey,
-    input: prompt,
-    systemInstruction:
-      'Bạn là giáo viên THCS sáng tạo câu hỏi trắc nghiệm nhanh bám sát GDPT 2018 Việt Nam. Xuất JSON đúng schema và tự kiểm tra đáp án chính xác 100%.',
-    jsonSchema: {
-      type: 'object',
-      properties: {
-        questions: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              subject: { type: 'string', enum: ['toan', 'van', 'english', 'khtn'] },
-              question: { type: 'string' },
-              options: {
+  const { text: rawJson } = await runSerialized(
+    () =>
+      callWithFallback({
+        apiKey: params.apiKey,
+        input: prompt,
+        systemInstruction: 'Soạn câu hỏi phản xạ 60s lớp 6–9 GDPT 2018. Xuất JSON đúng schema, đáp án chính xác.',
+        jsonSchema: {
+          type: 'object',
+          properties: {
+            questions: {
+              type: 'array',
+              items: {
                 type: 'object',
                 properties: {
-                  A: { type: 'string' },
-                  B: { type: 'string' },
-                  C: { type: 'string' },
-                  D: { type: 'string' },
+                  subject: { type: 'string', enum: ['toan', 'van', 'english', 'khtn'] },
+                  question: { type: 'string' },
+                  options: {
+                    type: 'object',
+                    properties: {
+                      A: { type: 'string' },
+                      B: { type: 'string' },
+                      C: { type: 'string' },
+                      D: { type: 'string' },
+                    },
+                    required: ['A', 'B', 'C', 'D'],
+                  },
+                  answer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
+                  explanation: { type: 'string' },
                 },
-                required: ['A', 'B', 'C', 'D'],
+                required: ['subject', 'question', 'options', 'answer', 'explanation'],
               },
-              answer: { type: 'string', enum: ['A', 'B', 'C', 'D'] },
-              explanation: { type: 'string' },
             },
-            required: ['subject', 'question', 'options', 'answer', 'explanation'],
           },
+          required: ['questions'],
         },
-      },
-      required: ['questions'],
-    },
-    temperature: 0.7,
-    signal: params.signal,
-  });
+        temperature: 0.55,
+        maxOutputTokens: 2200,
+        thinkingLevel: 'minimal',
+        signal: params.signal,
+      }),
+    params.signal
+  );
 
   const parsed = parseSafeJson<{
     questions?: Array<{
@@ -1128,7 +1563,7 @@ Yêu cầu:
     });
 
   if (results.length === 0) {
-    throw new GeminiClientError('AI chưa tạo được câu hỏi nào. Vui lòng thử lại.');
+    throw new GeminiClientError('AI chưa tạo được câu hỏi nào.');
   }
   return results;
 }
@@ -1139,48 +1574,46 @@ export async function generateTrapGameCards(params: {
   count?: number;
   signal?: AbortSignal;
 }): Promise<AIGameTrapCard[]> {
-  const count = Math.min(12, Math.max(4, params.count ?? 8));
+  const count = Math.min(10, Math.max(4, params.count ?? 6));
   const scopeLabel =
-    params.subject === 'all'
-      ? 'cả 4 môn (Toán, Ngữ văn, Tiếng Anh, KHTN)'
-      : `môn ${SUBJECTS[params.subject].name}`;
+    params.subject === 'all' ? 'cả 4 môn Toán, Văn, Anh, KHTN' : SUBJECTS[params.subject].name;
 
-  const prompt = `Hãy soạn đúng ${count} nhận định cho trò chơi "Đúng hay Bẫy?" ôn thi vào lớp 10 (GDPT 2018) cho ${scopeLabel}.
+  const prompt = `Tạo đúng ${count} nhận định "Đúng hay Bẫy?" thi vào 10 (${scopeLabel}).
+50% đúng (isTrap: false), 50% bẫy (isTrap: true). statement 1–2 câu, công thức $...$, explanation dưới 2 câu.`.trim();
 
-Yêu cầu:
-- Chia đều khoảng 50% nhận định ĐÚNG chuẩn kiến thức ("isTrap": false) và 50% nhận định LÀ BẪY / SAI TINH VI học sinh rất hay mắc ("isTrap": true).
-- Mỗi nhận định ngắn gọn (1–2 câu), công thức dùng LaTeX KaTeX trong $...$.
-- Trường "topicName" ghi tên chuyên đề ngắn gọn.
-- Trường "explanation" giải thích rõ vì sao đúng hoặc chỉ đúng chỗ gài bẫy (1–2 câu tiếng Việt).`.trim();
-
-  const rawJson = await callGeminiInteraction({
-    apiKey: params.apiKey,
-    input: prompt,
-    systemInstruction:
-      'Bạn là chuyên gia ra đề thi vào 10 tại Việt Nam, giỏi phát hiện các lỗi sai tinh vi học sinh THCS thường gặp. Xuất JSON đúng schema.',
-    jsonSchema: {
-      type: 'object',
-      properties: {
-        cards: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              subject: { type: 'string', enum: ['toan', 'van', 'english', 'khtn'] },
-              topicName: { type: 'string' },
-              statement: { type: 'string' },
-              isTrap: { type: 'boolean' },
-              explanation: { type: 'string' },
+  const { text: rawJson } = await runSerialized(
+    () =>
+      callWithFallback({
+        apiKey: params.apiKey,
+        input: prompt,
+        systemInstruction: 'Chuyên gia phát hiện lỗi sai THCS GDPT 2018. Xuất JSON đúng schema.',
+        jsonSchema: {
+          type: 'object',
+          properties: {
+            cards: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  subject: { type: 'string', enum: ['toan', 'van', 'english', 'khtn'] },
+                  topicName: { type: 'string' },
+                  statement: { type: 'string' },
+                  isTrap: { type: 'boolean' },
+                  explanation: { type: 'string' },
+                },
+                required: ['subject', 'topicName', 'statement', 'isTrap', 'explanation'],
+              },
             },
-            required: ['subject', 'topicName', 'statement', 'isTrap', 'explanation'],
           },
+          required: ['cards'],
         },
-      },
-      required: ['cards'],
-    },
-    temperature: 0.72,
-    signal: params.signal,
-  });
+        temperature: 0.6,
+        maxOutputTokens: 1800,
+        thinkingLevel: 'minimal',
+        signal: params.signal,
+      }),
+    params.signal
+  );
 
   const parsed = parseSafeJson<{
     cards?: Array<{
@@ -1213,7 +1646,7 @@ Yêu cầu:
     });
 
   if (results.length === 0) {
-    throw new GeminiClientError('AI chưa tạo được thẻ Đúng hay Bẫy nào. Vui lòng thử lại.');
+    throw new GeminiClientError('AI chưa tạo được thẻ Đúng hay Bẫy nào.');
   }
   return results;
 }
@@ -1225,48 +1658,47 @@ export async function generateWordleGameWords(params: {
   count?: number;
   signal?: AbortSignal;
 }): Promise<AIGameWordleEntry[]> {
-  const count = Math.min(10, Math.max(4, params.count ?? 6));
+  const count = Math.min(8, Math.max(4, params.count ?? 5));
   const scopeLabel =
-    params.subject === 'all'
-      ? 'cả 4 môn (Toán, Ngữ văn, Tiếng Anh, KHTN)'
-      : `môn ${SUBJECTS[params.subject].name}`;
-  const avoidList = (params.existingWords ?? []).slice(0, 25).join(', ');
+    params.subject === 'all' ? 'cả 4 môn Toán, Văn, Anh, KHTN' : SUBJECTS[params.subject].name;
+  const avoidList = (params.existingWords ?? []).slice(0, 20).join(', ');
 
-  const prompt = `Hãy tạo đúng ${count} từ khóa bí mật cho trò chơi đoán chữ (kiểu Wordle) bám sát kiến thức THCS lớp 6–9 (GDPT 2018) cho ${scopeLabel}.
+  const prompt = `Tạo ${count} từ khóa Wordle GDPT 2018 (${scopeLabel}).
+word: 1 từ A–Z không dấu 3–6 ký tự viết HOA. hint & summary: 1 câu ngắn ($...$).
+${avoidList ? `Không lặp: ${avoidList}.` : ''}`.trim();
 
-Yêu cầu:
-- Trường "word": 1 từ đơn tiếng Việt KHÔNG DẤU (hoặc thuật ngữ tiếng Anh/Hóa học quen thuộc trong SGK), viết HOA, độ dài từ 3 đến 6 chữ cái A–Z (không có dấu cách, số hay ký tự đặc biệt).
-- ${avoidList ? `KHÔNG lặp lại các từ sau: ${avoidList}.` : 'Chọn các từ khóa thú vị, dễ đoán nhưng có giá trị ôn tập.'}
-- Trường "hint": gợi ý thông minh bằng tiếng Việt (1 câu, không làm lộ trực tiếp từ khóa).
-- Trường "summary": tóm tắt kiến thức cốt lõi gắn với từ khóa (1 câu ngắn, hỗ trợ KaTeX $...$).`.trim();
-
-  const rawJson = await callGeminiInteraction({
-    apiKey: params.apiKey,
-    input: prompt,
-    systemInstruction:
-      'Bạn là người thiết kế trò chơi đoán từ giáo dục tiếng Việt cho học sinh THCS. Xuất JSON đúng schema, chỉ dùng chữ cái A-Z không dấu cho trường word.',
-    jsonSchema: {
-      type: 'object',
-      properties: {
-        words: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              word: { type: 'string' },
-              subject: { type: 'string', enum: ['toan', 'van', 'english', 'khtn'] },
-              hint: { type: 'string' },
-              summary: { type: 'string' },
+  const { text: rawJson } = await runSerialized(
+    () =>
+      callWithFallback({
+        apiKey: params.apiKey,
+        input: prompt,
+        systemInstruction: 'Thiết kế từ khóa giáo dục THCS. Xuất JSON đúng schema, chỉ dùng A-Z cho word.',
+        jsonSchema: {
+          type: 'object',
+          properties: {
+            words: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  word: { type: 'string' },
+                  subject: { type: 'string', enum: ['toan', 'van', 'english', 'khtn'] },
+                  hint: { type: 'string' },
+                  summary: { type: 'string' },
+                },
+                required: ['word', 'subject', 'hint', 'summary'],
+              },
             },
-            required: ['word', 'subject', 'hint', 'summary'],
           },
+          required: ['words'],
         },
-      },
-      required: ['words'],
-    },
-    temperature: 0.75,
-    signal: params.signal,
-  });
+        temperature: 0.65,
+        maxOutputTokens: 1400,
+        thinkingLevel: 'minimal',
+        signal: params.signal,
+      }),
+    params.signal
+  );
 
   const parsed = parseSafeJson<{
     words?: Array<{
@@ -1301,7 +1733,7 @@ Yêu cầu:
   }
 
   if (results.length === 0) {
-    throw new GeminiClientError('AI chưa tạo được từ khóa hợp lệ (3–6 chữ cái). Vui lòng thử lại.');
+    throw new GeminiClientError('AI chưa tạo được từ khóa hợp lệ (3–6 chữ cái).');
   }
   return results;
 }
@@ -1312,45 +1744,44 @@ export async function generateMatchPairs(params: {
   count?: number;
   signal?: AbortSignal;
 }): Promise<AIGameMatchPair[]> {
-  const count = Math.min(12, Math.max(4, params.count ?? 8));
+  const count = Math.min(10, Math.max(4, params.count ?? 6));
   const scopeLabel =
-    params.subject === 'all'
-      ? 'cả 4 môn (Toán, Ngữ văn, Tiếng Anh, KHTN)'
-      : `môn ${SUBJECTS[params.subject].name}`;
+    params.subject === 'all' ? 'cả 4 môn Toán, Văn, Anh, KHTN' : SUBJECTS[params.subject].name;
 
-  const prompt = `Hãy tạo đúng ${count} cặp thẻ ghép kiến thức cho trò chơi "Ghép cặp nhanh" ôn thi lớp 9 → 10 (GDPT 2018) cho ${scopeLabel}.
+  const prompt = `Tạo đúng ${count} cặp thẻ ghép kiến thức GDPT 2018 (${scopeLabel}).
+left: khái niệm ngắn (2–5 từ). right: công thức $...$ hoặc ý nghĩa cốt lõi (1 dòng). Khớp 1–1 rõ ràng.`.trim();
 
-Yêu cầu:
-- Trường "left": tên khái niệm / định lí / thuật ngữ / cấu trúc rất ngắn (2–6 từ).
-- Trường "right": công thức KaTeX ($...$) hoặc ý nghĩa/ví dụ cốt lõi tương ứng (rất ngắn gọn, tối đa 1–2 dòng, dễ phân biệt không mơ hồ).
-- Mỗi cặp phải duy nhất và khớp 1–1 tuyệt đối.`.trim();
-
-  const rawJson = await callGeminiInteraction({
-    apiKey: params.apiKey,
-    input: prompt,
-    systemInstruction:
-      'Bạn là giáo viên THCS thiết kế thẻ ghép cặp ghi nhớ nhanh bám sát chương trình GDPT 2018 Việt Nam. Xuất JSON đúng schema.',
-    jsonSchema: {
-      type: 'object',
-      properties: {
-        pairs: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              subject: { type: 'string', enum: ['toan', 'van', 'english', 'khtn'] },
-              left: { type: 'string' },
-              right: { type: 'string' },
+  const { text: rawJson } = await runSerialized(
+    () =>
+      callWithFallback({
+        apiKey: params.apiKey,
+        input: prompt,
+        systemInstruction: 'Thiết kế cặp thẻ ghép kiến thức THCS GDPT 2018. Xuất JSON đúng schema.',
+        jsonSchema: {
+          type: 'object',
+          properties: {
+            pairs: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  subject: { type: 'string', enum: ['toan', 'van', 'english', 'khtn'] },
+                  left: { type: 'string' },
+                  right: { type: 'string' },
+                },
+                required: ['subject', 'left', 'right'],
+              },
             },
-            required: ['subject', 'left', 'right'],
           },
+          required: ['pairs'],
         },
-      },
-      required: ['pairs'],
-    },
-    temperature: 0.7,
-    signal: params.signal,
-  });
+        temperature: 0.55,
+        maxOutputTokens: 1600,
+        thinkingLevel: 'minimal',
+        signal: params.signal,
+      }),
+    params.signal
+  );
 
   const parsed = parseSafeJson<{
     pairs?: Array<{ subject?: string; left?: string; right?: string }>;
@@ -1375,7 +1806,7 @@ Yêu cầu:
     });
 
   if (results.length < 4) {
-    throw new GeminiClientError('AI chưa tạo đủ cặp thẻ (tối thiểu 4 cặp). Vui lòng thử lại.');
+    throw new GeminiClientError('AI chưa tạo đủ cặp thẻ (tối thiểu 4 cặp).');
   }
   return results;
 }

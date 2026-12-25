@@ -39,10 +39,11 @@ import {
   generateTrapGameCards,
   generateWordleGameWords,
 } from '../utils/gemini';
+import { loadAIGameCache, saveAIGameCache } from '../utils/storage';
 
 type GameTab = 'speed' | 'trap' | 'wordle' | 'match' | 'jar';
 
-const AI_GAME_BANK_KEY = 'onthi10_ai_game_bank_v1';
+const LEGACY_AI_GAME_BANK_KEY = 'onthi10_ai_game_bank_v1';
 
 interface AIGameBank {
   speed: AIGameSpeedQuestion[];
@@ -59,8 +60,17 @@ const EMPTY_AI_BANK: AIGameBank = {
 };
 
 function loadAIGameBank(): AIGameBank {
+  const cached = loadAIGameCache<Partial<AIGameBank> | null>(null);
+  if (cached && typeof cached === 'object') {
+    return {
+      speed: Array.isArray(cached.speed) ? cached.speed : [],
+      trap: Array.isArray(cached.trap) ? cached.trap : [],
+      wordle: Array.isArray(cached.wordle) ? cached.wordle : [],
+      match: Array.isArray(cached.match) ? cached.match : [],
+    };
+  }
   try {
-    const raw = localStorage.getItem(AI_GAME_BANK_KEY);
+    const raw = localStorage.getItem(LEGACY_AI_GAME_BANK_KEY);
     if (!raw) return EMPTY_AI_BANK;
     const parsed = JSON.parse(raw) as Partial<AIGameBank>;
     return {
@@ -75,19 +85,12 @@ function loadAIGameBank(): AIGameBank {
 }
 
 function saveAIGameBank(bank: AIGameBank): void {
-  try {
-    localStorage.setItem(
-      AI_GAME_BANK_KEY,
-      JSON.stringify({
-        speed: bank.speed.slice(0, 60),
-        trap: bank.trap.slice(0, 60),
-        wordle: bank.wordle.slice(0, 50),
-        match: bank.match.slice(0, 60),
-      })
-    );
-  } catch {
-    // Bỏ qua nếu bộ nhớ trình duyệt đầy hoặc bị chặn
-  }
+  saveAIGameCache({
+    speed: bank.speed.slice(0, 60),
+    trap: bank.trap.slice(0, 60),
+    wordle: bank.wordle.slice(0, 50),
+    match: bank.match.slice(0, 60),
+  });
 }
 
 interface SpeedQuestion {
@@ -435,6 +438,8 @@ export function GameCenterPage() {
   const [aiGenerating, setAiGenerating] = useState<GameTab | null>(null);
   const [aiError, setAiError] = useState<string>('');
   const aiAbortRef = useRef<AbortController | null>(null);
+  const prefetchAbortRef = useRef<AbortController | null>(null);
+  const prefetchedKeysRef = useRef<Set<string>>(new Set());
 
   const [jarListRef] = useAutoAnimate<HTMLDivElement>();
 
@@ -445,6 +450,7 @@ export function GameCenterPage() {
   useEffect(() => {
     return () => {
       aiAbortRef.current?.abort();
+      prefetchAbortRef.current?.abort();
     };
   }, []);
 
@@ -878,9 +884,49 @@ export function GameCenterPage() {
     }
   };
 
-  /* ===== GỌI AI TẠO CÂU HỎI / THẺ MỚI CHO TỪNG TRÒ CHƠI ===== */
+  // Tải ngầm (prefetch) thêm 5 câu mới khi người dùng chơi gần hết lượt AI trong Thử thách 60s
+  useEffect(() => {
+    if (!speedRunning || !hasApiKey || aiGenerating !== null) return;
+    if (speedQueue.length === 0 || speedQueue.length - speedIndex > 3) return;
+    const key = `speed_${subjectFilter}_${speedQueue.length}`;
+    if (prefetchedKeysRef.current.has(key)) return;
+    prefetchedKeysRef.current.add(key);
+
+    prefetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    prefetchAbortRef.current = controller;
+
+    void generateSpeedGameQuestions({
+      apiKey: settings.geminiApiKey,
+      subject: subjectFilter,
+      count: 5,
+      avoidQuestions: speedQueue.slice(0, 6).map((q) => q.question),
+      signal: controller.signal,
+    })
+      .then((items) => {
+        if (controller.signal.aborted || items.length === 0) return;
+        setAiBank((prev) => ({ ...prev, speed: [...items, ...prev.speed].slice(0, 60) }));
+        setSpeedQueue((prev) => [
+          ...prev,
+          ...items.map((q) => ({
+            topicId: q.id,
+            subject: q.subject,
+            question: q.question,
+            options: q.options,
+            answer: q.answer,
+            explanation: q.explanation,
+            isAI: true,
+          })),
+        ]);
+      })
+      .catch(() => {
+        // Bỏ qua lặng lẽ nếu API bận — kho câu hỏi có sẵn luôn đảm bảo không bao giờ hết câu
+      });
+  }, [speedRunning, speedIndex, speedQueue, hasApiKey, aiGenerating, subjectFilter, settings.geminiApiKey]);
+
+  /* ===== GỌI AI TẠO CÂU HỎI / THẺ MỚI CHO TỪNG TRÒ CHƠI (BATCH GỌN 5–6 MỤC, FALLBACK KHO CÓ SẴN) ===== */
   const handleGenerateGameContent = async (target: GameTab) => {
-    if (target === 'jar') return;
+    if (target === 'jar' || aiGenerating !== null) return;
     setAiError('');
     if (!hasApiKey) {
       setAiError('Bạn chưa thêm Gemini API Key. Vào mục Cài đặt để bật AI soạn câu hỏi mới nhé.');
@@ -888,6 +934,7 @@ export function GameCenterPage() {
     }
 
     aiAbortRef.current?.abort();
+    prefetchAbortRef.current?.abort();
     const controller = new AbortController();
     aiAbortRef.current = controller;
     setAiGenerating(target);
@@ -897,7 +944,8 @@ export function GameCenterPage() {
         const items = await generateSpeedGameQuestions({
           apiKey: settings.geminiApiKey,
           subject: subjectFilter,
-          count: 8,
+          count: 5,
+          avoidQuestions: aiBank.speed.slice(0, 6).map((q) => q.question),
           signal: controller.signal,
         });
         setAiBank((prev) => ({ ...prev, speed: [...items, ...prev.speed].slice(0, 60) }));
@@ -917,7 +965,7 @@ export function GameCenterPage() {
         const items = await generateTrapGameCards({
           apiKey: settings.geminiApiKey,
           subject: subjectFilter,
-          count: 8,
+          count: 6,
           signal: controller.signal,
         });
         setAiBank((prev) => ({ ...prev, trap: [...items, ...prev.trap].slice(0, 60) }));
@@ -931,7 +979,7 @@ export function GameCenterPage() {
           apiKey: settings.geminiApiKey,
           subject: subjectFilter,
           existingWords,
-          count: 6,
+          count: 5,
           signal: controller.signal,
         });
         setAiBank((prev) => ({ ...prev, wordle: [...items, ...prev.wordle].slice(0, 50) }));
@@ -943,7 +991,7 @@ export function GameCenterPage() {
         const items = await generateMatchPairs({
           apiKey: settings.geminiApiKey,
           subject: subjectFilter,
-          count: 8,
+          count: 6,
           signal: controller.signal,
         });
         setAiBank((prev) => ({ ...prev, match: [...items, ...prev.match].slice(0, 60) }));
@@ -952,7 +1000,31 @@ export function GameCenterPage() {
         startMatchRound(items.map((p) => ({ ...p, isAI: true })));
       }
     } catch (err) {
-      if (!controller.signal.aborted) {
+      if (controller.signal.aborted) return;
+      const isKeyErr =
+        err instanceof GeminiClientError &&
+        (err.status === 401 || err.status === 403 || /API Key/i.test(err.message));
+
+      if (isKeyErr) {
+        setAiError(err.message);
+        return;
+      }
+
+      // Auto fallback về kho câu hỏi có sẵn thay vì treo màn hình loading
+      if (target === 'speed' && speedPool.length > 0) {
+        startSpeedGame();
+        showToast('AI đang quá tải, đã mở ngay bộ câu hỏi có sẵn!', 'info');
+      } else if (target === 'trap' && trapCards.length > 0) {
+        setTrapIdx((i) => i + 1);
+        setTrapResult(null);
+        showToast('AI đang quá tải, đã trộn ngay bộ thẻ Bẫy có sẵn!', 'info');
+      } else if (target === 'wordle' && wordlePool.length > 0) {
+        resetWordle(true);
+        showToast('AI đang quá tải, đã đổi sang từ khóa có sẵn!', 'info');
+      } else if (target === 'match' && matchPool.length >= 4) {
+        startMatchRound();
+        showToast('AI đang quá tải, đã tạo ván mới từ kho có sẵn!', 'info');
+      } else {
         setAiError(
           err instanceof GeminiClientError
             ? err.message

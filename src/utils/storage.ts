@@ -29,6 +29,9 @@ export const STORAGE_KEYS = {
   UNLOCKED_BADGES: 'onthi10_unlocked_badges_v1',
   GAME_HIGH_SCORES: 'onthi10_game_high_scores_v1',
   DAILY_TRAP: 'onthi10_daily_trap_v1',
+  AI_EXAM_CACHE: 'onthi10_ai_exam_cache_v1',
+  AI_FLASHCARD_CACHE: 'onthi10_ai_flashcard_cache_v1',
+  AI_GAME_CACHE: 'onthi10_ai_game_cache_v1',
 } as const;
 
 export const BACKUP_VERSION = 2;
@@ -563,6 +566,71 @@ export function parseAndValidateBackup(rawText: string):
   };
 }
 
+/* ===== CACHE BỘ ĐỀ THI / FLASHCARD / GAME AI (TĂNG TỐC & GIẢM LỖI 429) ===== */
+export interface CachedAIExamEntry<TBundle = unknown> {
+  key: string;
+  createdAt: string;
+  bundle: TBundle;
+}
+
+export interface CachedAIFlashcardEntry<TCard = unknown> {
+  key: string;
+  createdAt: string;
+  cards: TCard[];
+}
+
+export function makeAIExamCacheKey(subject: string, difficulty: string, count: number): string {
+  return `${subject}__${difficulty}__${count}`;
+}
+
+export function makeAIFlashcardCacheKey(
+  subject: string,
+  grade: number,
+  topicFocus: string,
+  count: number
+): string {
+  const normFocus = topicFocus.trim().toLowerCase().replace(/\s+/g, ' ').slice(0, 80);
+  return `${subject}__${grade}__${normFocus}__${count}`;
+}
+
+export function loadAIExamCache<TBundle = unknown>(): Record<string, CachedAIExamEntry<TBundle>> {
+  const data = safeReadJSON<unknown>(STORAGE_KEYS.AI_EXAM_CACHE, {});
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+  return data as Record<string, CachedAIExamEntry<TBundle>>;
+}
+
+export function saveAIExamCache<TBundle = unknown>(
+  cache: Record<string, CachedAIExamEntry<TBundle>>
+): void {
+  // Giới hạn tối đa 20 bộ đề gần nhất để tránh đầy localStorage
+  const entries = Object.entries(cache).slice(-20);
+  safeWriteJSON(STORAGE_KEYS.AI_EXAM_CACHE, Object.fromEntries(entries));
+}
+
+export function loadAIFlashcardCache<TCard = unknown>(): Record<
+  string,
+  CachedAIFlashcardEntry<TCard>
+> {
+  const data = safeReadJSON<unknown>(STORAGE_KEYS.AI_FLASHCARD_CACHE, {});
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return {};
+  return data as Record<string, CachedAIFlashcardEntry<TCard>>;
+}
+
+export function saveAIFlashcardCache<TCard = unknown>(
+  cache: Record<string, CachedAIFlashcardEntry<TCard>>
+): void {
+  const entries = Object.entries(cache).slice(-24);
+  safeWriteJSON(STORAGE_KEYS.AI_FLASHCARD_CACHE, Object.fromEntries(entries));
+}
+
+export function loadAIGameCache<TBank = unknown>(fallback: TBank): TBank {
+  return safeReadJSON<TBank>(STORAGE_KEYS.AI_GAME_CACHE, fallback);
+}
+
+export function saveAIGameCache<TBank = unknown>(bank: TBank): void {
+  safeWriteJSON(STORAGE_KEYS.AI_GAME_CACHE, bank);
+}
+
 export function clearAllProgressStorage(): void {
   try {
     localStorage.removeItem(STORAGE_KEYS.MASTERED);
@@ -577,6 +645,9 @@ export function clearAllProgressStorage(): void {
     localStorage.removeItem(STORAGE_KEYS.UNLOCKED_BADGES);
     localStorage.removeItem(STORAGE_KEYS.GAME_HIGH_SCORES);
     localStorage.removeItem(STORAGE_KEYS.DAILY_TRAP);
+    localStorage.removeItem(STORAGE_KEYS.AI_EXAM_CACHE);
+    localStorage.removeItem(STORAGE_KEYS.AI_FLASHCARD_CACHE);
+    localStorage.removeItem(STORAGE_KEYS.AI_GAME_CACHE);
   } catch {
     // Bỏ qua lỗi quyền truy cập bộ nhớ
   }
