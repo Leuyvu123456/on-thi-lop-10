@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -8,6 +8,7 @@ interface MathMarkdownProps {
   content: string;
   className?: string;
   isStreaming?: boolean;
+  compact?: boolean;
 }
 
 const STREAM_THROTTLE_MS = 60;
@@ -28,26 +29,42 @@ const REHYPE_PLUGINS = [
   [rehypeKatex, REHYPE_KATEX_OPTIONS],
 ] as Parameters<typeof ReactMarkdown>[0]['rehypePlugins'];
 
+const COMPACT_COMPONENTS = {
+  p: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+} as Parameters<typeof ReactMarkdown>[0]['components'];
+
 const KNOWN_LATEX_COMMANDS =
-  'frac|dfrac|tfrac|cfrac|sqrt|Delta|delta|pi|Pi|sin|cos|tan|cot|arcsin|arccos|arctan|log|ln|lim|sum|prod|int|oint|infty|cdot|times|div|pm|mp|neq|ne|leq|le|geq|ge|approx|equiv|propto|Rightarrow|Leftarrow|Leftrightarrow|rightarrow|leftarrow|leftrightarrow|to|mapsto|in|notin|subset|subseteq|supset|supseteq|cup|cap|emptyset|forall|exists|alpha|beta|gamma|theta|lambda|mu|sigma|omega|Omega|varphi|phi|rho|tau|eps|varepsilon|circ|deg|angle|widehat|triangle|perp|parallel|vec|overrightarrow|overline|underline|hat|bar|tilde|dot|ddot|text|mathrm|mathbf|mathit|mathbb|left|right|big|Big|bigg|Bigg|begin|end|cases|quad|qquad|boxed|binom|choose|gcd|lcm|mod';
+  'frac|dfrac|tfrac|cfrac|sqrt|Delta|delta|pi|Pi|sin|cos|tan|cot|arcsin|arccos|arctan|log|ln|lim|sum|prod|int|oint|infty|cdot|times|div|pm|mp|neq|ne|leq|le|geq|ge|approx|equiv|propto|sim|simeq|cong|Rightarrow|Leftarrow|Leftrightarrow|rightarrow|leftarrow|leftrightarrow|xrightarrow|xrightleftharpoons|rightleftharpoons|to|mapsto|implies|iff|therefore|because|in|notin|subset|subseteq|supset|supseteq|setminus|cup|cap|emptyset|varnothing|forall|exists|alpha|beta|gamma|theta|lambda|mu|sigma|omega|Omega|varphi|phi|rho|tau|eps|varepsilon|circ|deg|angle|widehat|triangle|perp|parallel|mid|vec|overrightarrow|overline|underline|hat|bar|tilde|dot|ddot|frown|overset|underset|text|mathrm|mathbf|mathit|mathbb|mathcal|operatorname|left|right|big|Big|bigg|Bigg|begin|end|cases|quad|qquad|boxed|binom|choose|gcd|lcm|mod|min|max|dots|cdots|ldots|vdots|uparrow|downarrow|AA|cancel';
 
 const DOUBLE_ESCAPED_CMD_RE = new RegExp(
   `\\\\\\\\(${KNOWN_LATEX_COMMANDS})(?![a-zA-Z])`,
   'g'
 );
 
+const BARE_LATEX_CMD_RE =
+  /\\(?:frac|dfrac|tfrac|cfrac|sqrt|text|mathrm|mathbb|mathcal|operatorname|Delta|delta|pi|sin|cos|tan|cot|log|ln|lim|sum|prod|int|infty|cdot|times|div|pm|mp|neq|ne|leq|le|geq|ge|approx|equiv|propto|sim|simeq|cong|Rightarrow|Leftarrow|Leftrightarrow|rightarrow|leftarrow|leftrightarrow|xrightarrow|xrightleftharpoons|rightleftharpoons|implies|iff|therefore|because|in|notin|subset|subseteq|supset|supseteq|cup|cap|emptyset|varnothing|forall|exists|alpha|beta|gamma|theta|lambda|mu|sigma|omega|Omega|varphi|phi|circ|deg|angle|widehat|triangle|perp|parallel|vec|overrightarrow|overline|underline|overset|underset|frown|left|right|begin|end|boxed|dots|cdots|ldots|uparrow|downarrow)(?![a-zA-Z])/;
+
 // Matches raw control chars accidentally produced when JSON strings drop a backslash
 const BROKEN_CONTROL_CHAR_FIXES: Array<[RegExp, string]> = [
-  [/\x0c(rac|orall)/g, '\\f$1'],
-  [/\x09(ext|imes|an|riangle|heta|o|frac|au)/g, '\\t$1'],
-  [/\x08(eta|egin|ar|inom|oxed|ig|igg)/g, '\\b$1'],
-  [/\x0d(ight|ho|angle)/g, '\\r$1'],
+  [/\x0c(rac|orall|rown)/g, '\\f$1'],
+  [/\x09(ext|imes|an|riangle|heta|o|frac|au|ilde|herefore)/g, '\\t$1'],
+  [/\x08(eta|egin|ar|inom|oxed|ig|igg|ecause)/g, '\\b$1'],
+  [/\x0d(ightleftharpoons|ightarrow|ight|ho|angle)/g, '\\r$1'],
 ];
 
 const VIETNAMESE_ACCENT_RE =
   /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ]/;
 
-function repairEscapedLatex(text: string): string {
+function stripTextCommandContents(raw: string): string {
+  // Remove nested braces inside \text{...}, \operatorname{...}, \mathrm{...}, \mathbf{...}
+  let out = raw;
+  for (let pass = 0; pass < 3; pass += 1) {
+    out = out.replace(/\\(?:text|operatorname|mathrm|mathbf|mathit)\{[^{}]*\}/g, ' ');
+  }
+  return out;
+}
+
+export function repairEscapedLatex(text: string): string {
   let out = text;
 
   // Recover control characters produced by single-escaped JSON sequences (\frac -> \x0crac, etc.)
@@ -135,7 +152,49 @@ function findUnclosedMathStart(text: string): number {
   return Math.min(...candidates);
 }
 
-function splitMathForStreaming(raw: string, isStreaming: boolean): SplitMathResult {
+function isPureLatexBlock(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('$')) return false;
+  // Ignore Vietnamese accents inside \text{...} / \operatorname{...} so formulas like
+  // \sin\alpha = \frac{\text{đối}}{\text{huyền}} or \text{Statement: } S + V are recognized
+  const outsideText = stripTextCommandContents(trimmed);
+  if (VIETNAMESE_ACCENT_RE.test(outsideText)) {
+    return false;
+  }
+  if (BARE_LATEX_CMD_RE.test(trimmed)) {
+    return true;
+  }
+  return /[\\^_=+*/<>±≠≤≥→⇒⇔·×√πΔαβθ]/.test(outsideText) && !/\b[A-Za-z]{4,}\s+[A-Za-z]{4,}\s+[A-Za-z]{4,}\b/.test(outsideText);
+}
+
+function autoWrapBareLatexLines(text: string, compact: boolean): string {
+  // Only wrap whole lines that contain zero `$` delimiters and are pure LaTeX expressions
+  return text
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.includes('$') || trimmed.includes('`')) return line;
+      if (trimmed.includes('\uE000')) return line;
+      if (!BARE_LATEX_CMD_RE.test(trimmed)) return line;
+      // Skip markdown bullet labels unless the whole body is LaTeX
+      const strippedBullet = trimmed.replace(/^[-*]\s+/, '');
+      if (isPureLatexBlock(strippedBullet)) {
+        const prefix = trimmed.slice(0, trimmed.length - strippedBullet.length);
+        return compact
+          ? `${prefix}$${strippedBullet}$`
+          : `${prefix}\n$$\n${strippedBullet}\n$$\n`;
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function splitMathForStreaming(
+  raw: string,
+  isStreaming: boolean,
+  compact = false
+): SplitMathResult {
   if (!raw) return { safeMarkdown: '', pendingText: '' };
 
   // 1. Protect fenced code blocks and inline code spans before touching LaTeX/math delimiters
@@ -151,10 +210,11 @@ function splitMathForStreaming(raw: string, isStreaming: boolean): SplitMathResu
   // 2. Repair escaped LaTeX commands and broken control characters from JSON / AI output
   text = repairEscapedLatex(text);
 
-  // 3. Convert completed display math \[ ... \] (including multiline) -> $$ ... $$
+  // 3. Convert completed display math \[ ... \] (including multiline) -> $$ ... $$ (or inline in compact mode)
   text = text.replace(/\\\[([\s\S]*?)\\\]/g, (_, inner: string) => {
     const cleaned = inner.trim();
-    return cleaned ? `\n$$\n${cleaned}\n$$\n` : '';
+    if (!cleaned) return '';
+    return compact ? `$${cleaned.replace(/\s*\n\s*/g, ' ')}$` : `\n$$\n${cleaned}\n$$\n`;
   });
 
   // 4. Convert completed inline math \( ... \) -> $ ... $
@@ -163,10 +223,14 @@ function splitMathForStreaming(raw: string, isStreaming: boolean): SplitMathResu
     return cleaned ? `$${cleaned}$` : '';
   });
 
-  // 5. Isolate completed display $$ ... $$ blocks so we never split inside them
+  // 5. Isolate completed display $$ ... $$ blocks (convert to inline $...$ in compact buttons/cards)
   const displayPlaceholders: string[] = [];
   text = text.replace(/\$\$([\s\S]*?)\$\$/g, (_, inner: string) => {
     const cleaned = inner.trim();
+    if (!cleaned) return '';
+    if (compact) {
+      return `$${cleaned.replace(/\s*\n\s*/g, ' ')}$`;
+    }
     const token = `\uE000DISP_${displayPlaceholders.length}\uE001`;
     displayPlaceholders.push(`\n$$\n${cleaned}\n$$\n`);
     return token;
@@ -183,7 +247,10 @@ function splitMathForStreaming(raw: string, isStreaming: boolean): SplitMathResu
     }
   }
 
-  // 7. Fix inline $ ... $ spacing so remark-math always parses it before remark-gfm touches _ or *
+  // 7. Auto-wrap bare LaTeX lines (e.g. raw formulas missing `$...$` delimiters)
+  text = autoWrapBareLatexLines(text, compact);
+
+  // 8. Fix inline $ ... $ spacing so remark-math always parses it before remark-gfm touches _ or *
   text = text.replace(/(?<!\\)\$([^$\n]+?)(?<!\\)\$/g, (full, inner: string) => {
     // Preserve clear currency like "$50 and $100" when there are no math tokens
     if (/^\d+(?:[.,]\d+)?\s+(?:and|or|đến|và|đồng|USD)\b/i.test(inner)) {
@@ -211,8 +278,135 @@ function splitMathForStreaming(raw: string, isStreaming: boolean): SplitMathResu
 }
 
 export function preprocessMathMarkdown(raw: string, isStreaming = false): string {
-  const { safeMarkdown, pendingText } = splitMathForStreaming(raw, isStreaming);
+  const { safeMarkdown, pendingText } = splitMathForStreaming(raw, isStreaming, false);
   return pendingText ? `${safeMarkdown}${pendingText}` : safeMarkdown;
+}
+
+/**
+ * Truncates text safely WITHOUT slicing through `$...$`, `$$...$$`, `{...}`, `\command{...}`,
+ * `**...**`, or `` `...` `` spans. Keeps formulas intact whenever possible.
+ */
+export function safeTruncateMathMarkdown(raw: string, maxLen: number): string {
+  const clean = repairEscapedLatex(raw).replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+
+  // Compute safe cut points where math ($ / $$), braces ({}), bold (**), and code (`) are all balanced/closed
+  let inCode = false;
+  let inBold = false;
+  let inInlineMath = false;
+  let inDisplayMath = false;
+  let braceDepth = 0;
+
+  let lastMajorBreak = -1; // after `|`, `;`, `.`
+  let lastMinorBreak = -1; // after `,` or space
+
+  for (let i = 0; i < clean.length; i += 1) {
+    const ch = clean[i];
+    const next = clean[i + 1];
+
+    if (ch === '\\' && next && !inCode) {
+      i += 1;
+      continue;
+    }
+
+    if (ch === '`' && !inInlineMath && !inDisplayMath) {
+      inCode = !inCode;
+    } else if (!inCode && ch === '*' && next === '*' && !inInlineMath && !inDisplayMath) {
+      inBold = !inBold;
+      i += 1;
+    } else if (!inCode && ch === '$' && next === '$' && !inInlineMath) {
+      inDisplayMath = !inDisplayMath;
+      i += 1;
+    } else if (!inCode && ch === '$' && !inDisplayMath) {
+      inInlineMath = !inInlineMath;
+    } else if (!inCode && (inInlineMath || inDisplayMath)) {
+      if (ch === '{') braceDepth += 1;
+      else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
+    }
+
+    const isSafe = !inCode && !inBold && !inInlineMath && !inDisplayMath && braceDepth === 0;
+    if (isSafe && i <= maxLen) {
+      if (ch === '|' || ch === ';') {
+        lastMajorBreak = i;
+      } else if (ch === '.' && (next === ' ' || next === undefined)) {
+        lastMajorBreak = i + 1;
+      } else if (ch === ',' || ch === ' ') {
+        lastMinorBreak = ch === ',' ? i : i;
+      }
+    }
+  }
+
+  // If the expression is a pure formula (no safe break found near start), keep it whole so KaTeX never breaks
+  if (lastMajorBreak >= 18) {
+    return `${clean.slice(0, lastMajorBreak).trim()}…`;
+  }
+  if (lastMinorBreak >= Math.min(36, Math.floor(maxLen * 0.5))) {
+    return `${clean.slice(0, lastMinorBreak).trim()}…`;
+  }
+
+  return clean;
+}
+
+/**
+ * Converts LaTeX + Markdown snippets into readable plain Unicode text for compact single-line chips.
+ */
+export function stripMathToPlainText(raw: string): string {
+  if (!raw) return '';
+  let out = repairEscapedLatex(raw);
+
+  // Strip code fences/backticks and bold/italic markers
+  out = out.replace(/```[\s\S]*?```/g, ' ').replace(/`([^`\n]+)`/g, '$1');
+  out = out.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*\n]+)\*/g, '$1');
+
+  // Unwrap math delimiters
+  out = out.replace(/\$\$([\s\S]*?)\$\$/g, '$1').replace(/(?<!\\)\$([^$\n]+?)(?<!\\)\$/g, '$1');
+  out = out.replace(/\\\(|\\\)|\\\[|\\\]/g, '');
+
+  // Common LaTeX commands -> Unicode / readable text
+  out = out.replace(/\\(?:d|t|c)?frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1/$2)');
+  out = out.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)');
+  out = out.replace(/\\(?:text|mathrm|mathbf|mathit|mathbb|mathcal|operatorname)\{([^{}]+)\}/g, '$1');
+  out = out.replace(/\\widehat\{([^{}]+)\}/g, '∠$1');
+  out = out.replace(/\\(?:overline|vec|overrightarrow)\{([^{}]+)\}/g, '$1');
+  out = out.replace(/\\xrightarrow\{([^{}]+)\}/g, '→($1)');
+  out = out.replace(/\\xrightleftharpoons(?:\[[^\]]*\])?\{([^{}]+)\}/g, '⇌');
+  out = out
+    .replace(/\\(?:cdot|times)/g, '×')
+    .replace(/\\div/g, '÷')
+    .replace(/\\pm/g, '±')
+    .replace(/\\(?:neq|ne)/g, '≠')
+    .replace(/\\(?:leq|le)/g, '≤')
+    .replace(/\\(?:geq|ge)/g, '≥')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\equiv/g, '≡')
+    .replace(/\\Rightarrow|\\implies/g, '⇒')
+    .replace(/\\Leftrightarrow|\\iff/g, '⇔')
+    .replace(/\\rightarrow|\\to/g, '→')
+    .replace(/\\rightleftharpoons/g, '⇌')
+    .replace(/\\uparrow/g, '↑')
+    .replace(/\\downarrow/g, '↓')
+    .replace(/\\circ|\\deg/g, '°')
+    .replace(/\\Delta/g, 'Δ')
+    .replace(/\\alpha/g, 'α')
+    .replace(/\\beta/g, 'β')
+    .replace(/\\pi/g, 'π')
+    .replace(/\\Omega/g, 'Ω')
+    .replace(/\\parallel/g, '∥')
+    .replace(/\\perp/g, '⊥')
+    .replace(/\\triangle/g, '△')
+    .replace(/\\angle/g, '∠')
+    .replace(/\\notin/g, '∉')
+    .replace(/\\in\b/g, '∈')
+    .replace(/\\infty/g, '∞')
+    .replace(/\\(?:dots|cdots|ldots)/g, '...')
+    .replace(/\\(?:quad|qquad|left|right|,|;|!)/g, ' ')
+    .replace(/\\%/g, '%')
+    .replace(/\\([a-zA-Z]+)/g, '$1')
+    .replace(/[{}]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return out;
 }
 
 function useThrottledValue<T>(value: T, active: boolean, intervalMs: number): T {
@@ -271,15 +465,39 @@ export const MathMarkdown = memo(function MathMarkdown({
   content,
   className = '',
   isStreaming = false,
+  compact = false,
 }: MathMarkdownProps) {
   const effectiveContent = useThrottledValue(content, isStreaming, STREAM_THROTTLE_MS);
 
   const { safeMarkdown, pendingText } = useMemo(
-    () => splitMathForStreaming(effectiveContent, isStreaming),
-    [effectiveContent, isStreaming]
+    () => splitMathForStreaming(effectiveContent, isStreaming, compact),
+    [effectiveContent, isStreaming, compact]
   );
 
   if (!safeMarkdown && !pendingText) return null;
+
+  if (compact) {
+    return (
+      <span
+        className={`inline break-words [&_strong]:font-bold [&_em]:italic [&_code]:font-mono [&_code]:text-[0.88em] [&_code]:px-1 [&_code]:py-0.5 [&_code]:rounded [&_code]:bg-black/5 dark:[&_code]:bg-white/10 [&_.katex]:text-[1em] [&_.katex-display]:inline! [&_.katex-display]:m-0! ${className}`}
+      >
+        {safeMarkdown && (
+          <ReactMarkdown
+            remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={REHYPE_PLUGINS}
+            components={COMPACT_COMPONENTS}
+          >
+            {safeMarkdown}
+          </ReactMarkdown>
+        )}
+        {pendingText && (
+          <span className="inline whitespace-pre-wrap opacity-80 font-mono text-[0.9em]">
+            {pendingText}
+          </span>
+        )}
+      </span>
+    );
+  }
 
   return (
     <div
@@ -298,16 +516,6 @@ export const MathMarkdown = memo(function MathMarkdown({
     </div>
   );
 });
-
-function isPureLatexBlock(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed) return false;
-  if (trimmed.includes('$')) return false;
-  if (VIETNAMESE_ACCENT_RE.test(trimmed)) {
-    return false;
-  }
-  return /[\\^_=+*/<>±≠≤≥→⇒⇔·×√πΔαβθ]/.test(trimmed);
-}
 
 export function normalizeFormulaLatex(raw: string): { content: string; isCenteredMath: boolean } {
   const repaired = repairEscapedLatex(raw).trim();
@@ -338,9 +546,9 @@ export function normalizeFormulaLatex(raw: string): { content: string; isCentere
     return { content: repaired, isCenteredMath: false };
   }
 
-  // Chuỗi thuần LaTeX / ký hiệu toán học -> bọc $$...$$
+  // Chuỗi thuần LaTeX / ký hiệu toán học (kể cả có tiếng Việt trong \text{...}) -> bọc $$...$$
   if (isPureLatexBlock(repaired)) {
-    return { content: `$$${repaired}$$`, isCenteredMath: true };
+    return { content: `$$\n${repaired}\n$$`, isCenteredMath: true };
   }
 
   return { content: repaired, isCenteredMath: false };

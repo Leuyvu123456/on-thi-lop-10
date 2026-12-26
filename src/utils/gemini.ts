@@ -1448,7 +1448,7 @@ export async function generateTheoryFlashcards(params: {
 
   const prompt = [
     `Tạo đúng ${count} thẻ Flashcard LÝ THUYẾT: ${subjectName} lớp ${params.grade} — "${params.topicFocus}".`,
-    `Chỉ định nghĩa, công thức ($...$), quy tắc, từ vựng hoặc bẫy lý thuyết. KHÔNG ra bài tập hay A/B/C/D.`,
+    `Chỉ định nghĩa, công thức (bọc trong $...$, thoát dấu \\\\ chuẩn JSON), quy tắc, từ vựng hoặc bẫy lý thuyết. KHÔNG ra bài tập hay A/B/C/D.`,
     `front: 1 dòng. back: tối đa 3 dòng. memoryTip: 1 câu ngắn.`,
     avoidNote,
   ]
@@ -1714,7 +1714,7 @@ export async function generateSpeedGameQuestions(params: {
       : '';
 
   const prompt = `Tạo đúng ${count} câu trắc nghiệm nhanh GDPT 2018 (${scopeLabel}).
-Câu hỏi ngắn 1 dòng, công thức $...$, explanation dưới 2 câu. subject: "toan"|"van"|"english"|"khtn". ${avoidNote}`.trim();
+Câu hỏi ngắn 1 dòng, mọi công thức Toán/Lý/Hóa bọc trong $...$ (không dùng $$), thoát dấu \\\\ chuẩn JSON. explanation dưới 2 câu. subject: "toan"|"van"|"english"|"khtn". ${avoidNote}`.trim();
 
   const { text: rawJson } = await runSerialized(
     () =>
@@ -1813,7 +1813,7 @@ export async function generateTrapGameCards(params: {
     params.subject === 'all' ? 'cả 4 môn Toán, Văn, Anh, KHTN' : SUBJECTS[params.subject].name;
 
   const prompt = `Tạo đúng ${count} nhận định "Đúng hay Bẫy?" thi vào 10 (${scopeLabel}).
-50% đúng (isTrap: false), 50% bẫy (isTrap: true). statement 1–2 câu, công thức $...$, explanation dưới 2 câu.`.trim();
+50% đúng (isTrap: false), 50% bẫy (isTrap: true). statement 1–2 câu, mọi công thức bọc trong $...$ (không dùng $$, thoát \\\\ chuẩn JSON), explanation dưới 2 câu.`.trim();
 
   const { text: rawJson } = await runSerialized(
     () =>
@@ -1898,7 +1898,7 @@ export async function generateWordleGameWords(params: {
   const avoidList = (params.existingWords ?? []).slice(0, 20).join(', ');
 
   const prompt = `Tạo ${count} từ khóa Wordle GDPT 2018 (${scopeLabel}).
-word: 1 từ A–Z không dấu 3–6 ký tự viết HOA. hint & summary: 1 câu ngắn ($...$).
+word: 1 từ A–Z không dấu 3–6 ký tự viết HOA. hint & summary: 1 câu ngắn (công thức bọc trong $...$, không dùng $$, thoát \\\\ chuẩn JSON).
 ${avoidList ? `Không lặp: ${avoidList}.` : ''}`.trim();
 
   const { text: rawJson } = await runSerialized(
@@ -1983,7 +1983,7 @@ export async function generateMatchPairs(params: {
     params.subject === 'all' ? 'cả 4 môn Toán, Văn, Anh, KHTN' : SUBJECTS[params.subject].name;
 
   const prompt = `Tạo đúng ${count} cặp thẻ ghép kiến thức GDPT 2018 (${scopeLabel}).
-left: khái niệm ngắn (2–5 từ). right: công thức $...$ hoặc ý nghĩa cốt lõi (1 dòng). Khớp 1–1 rõ ràng.`.trim();
+left: khái niệm ngắn (2–5 từ). right: công thức bọc trong $...$ (không dùng $$, thoát \\\\ chuẩn JSON) hoặc ý nghĩa cốt lõi (1 dòng). Khớp 1–1 rõ ràng.`.trim();
 
   const { text: rawJson } = await runSerialized(
     () =>

@@ -848,10 +848,10 @@ window.App.KnowledgeData.khtn = [
     "selfCheck": {
       "question": "Vật sẽ chìm xuống đáy khi:",
       "options": {
-        "A": "P > F_A",
-        "B": "P = F_A",
-        "C": "P < F_A",
-        "D": "F_A = 0 luôn"
+        "A": "$P > F_A$",
+        "B": "$P = F_A$",
+        "C": "$P < F_A$",
+        "D": "$F_A = 0$ luôn"
       },
       "answer": "A",
       "explanation": "Khi trọng lực $P$ lớn hơn lực đẩy Archimedes $F_A$, vật chìm xuống."
@@ -3131,7 +3131,7 @@ window.App.KnowledgeData.khtn = [
       "Nghĩ pH càng lớn thì acid càng mạnh (ngược lại!)."
     ],
     "examTraps": [
-      "Đất chua ($\text{pH} < 7$) được bón **vôi** ($\\text{CaO}/\\text{Ca(OH)}_2$) để trung hòa bớt acid."
+      "Đất chua ($\\text{pH} < 7$) được bón **vôi** ($\\text{CaO}/\\text{Ca(OH)}_2$) để trung hòa bớt acid."
     ],
     "memoryTip": "Số **7 trung tính** — Nhỏ hơn Acid — Lớn hơn Base.",
     "selfCheck": {
@@ -3312,7 +3312,7 @@ window.App.KnowledgeData.khtn = [
       "Viết $\\text{Cu} + \\text{HCl} \\to \\text{CuCl}_2 + \\text{H}_2$ (sai — Cu đứng sau H không phản ứng!)."
     ],
     "examTraps": [
-      "$\text{Fe}$ tác dụng với $\text{HCl}$ tạo muối sắt(II) $\\text{FeCl}_2$, nhưng với $\\text{Cl}_2$ tạo sắt(III) $\\text{FeCl}_3$."
+      "$\\text{Fe}$ tác dụng với $\\text{HCl}$ tạo muối sắt(II) $\\text{FeCl}_2$, nhưng với $\\text{Cl}_2$ tạo sắt(III) $\\text{FeCl}_3$."
     ],
     "memoryTip": "Dẫn điện: Bạc – Đồng – Vàng – Nhôm – Sắt (Ag > Cu > Au > Al > Fe).",
     "selfCheck": {
@@ -3357,7 +3357,7 @@ window.App.KnowledgeData.khtn = [
       "Viết $\\text{Na} + \\text{CuSO}_4 \\to \\text{Na}_2\\text{SO}_4 + \\text{Cu}$ trực tiếp (thực tế Na tác dụng với nước tạo NaOH trước)."
     ],
     "examTraps": [
-      "$\text{Mg, Al, Zn, Fe}$ đều phản ứng được với acid; $\\text{Cu, Ag, Au}$ thì không."
+      "$\\text{Mg, Al, Zn, Fe}$ đều phản ứng được với acid; $\\text{Cu, Ag, Au}$ thì không."
     ],
     "memoryTip": "**Khi Nào Cần May Áo Giáp Sắt Nhớ Sang Phố Hỏi Cửa Hàng Á Phi Âu.**",
     "selfCheck": {
@@ -3392,7 +3392,7 @@ window.App.KnowledgeData.khtn = [
     "formulaExplain": "Gang được sản xuất trong lò cao bằng cách khử iron oxide (Fe₂O₃, Fe₃O₄) bởi khí CO.",
     "conditions": "Không uốn rèn được vì hàm lượng carbon cao làm gang giòn.",
     "example": {
-      "prompt": "Phương trình chính khử quặng hematit ($\text{Fe}_2\\text{O}_3$) bằng CO trong lò cao:",
+      "prompt": "Phương trình chính khử quặng hematit ($\\text{Fe}_2\\text{O}_3$) bằng CO trong lò cao:",
       "solution": "$\\text{Fe}_2\\text{O}_3 + 3\\text{CO} \\xrightarrow{t^\\circ} 2\\text{Fe} + 3\\text{CO}_2$."
     },
     "method": [
@@ -3538,7 +3538,7 @@ window.App.KnowledgeData.khtn = [
       "Tưởng mọi phi kim đều không dẫn điện (than chì dẫn điện tốt!)."
     ],
     "examTraps": [
-      "$\text{CO}$ khử được các oxide sau Al (CuO, Fe₂O₃, ZnO...)."
+      "$\\text{CO}$ khử được các oxide sau Al (CuO, Fe₂O₃, ZnO...)."
     ],
     "memoryTip": "Carbon: **hấp phụ màu/mùi** (than hoạt tính) + **khử oxide** ở $t^\\circ$ cao.",
     "selfCheck": {
@@ -3631,7 +3631,7 @@ window.App.KnowledgeData.khtn = [
       "Nhầm $\\text{SiO}_2$ tan được trong nước tạo acid như $\\text{CO}_2$."
     ],
     "examTraps": [
-      "$\text{SiO}_2$ không phản ứng với nước."
+      "$\\text{SiO}_2$ không phản ứng với nước."
     ],
     "memoryTip": "Silicon = **Chip & Pin mặt trời**.",
     "selfCheck": {

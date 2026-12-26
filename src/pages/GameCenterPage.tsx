@@ -30,7 +30,11 @@ import { SUBJECT_LIST, SUBJECTS } from '../data';
 import { useApp } from '../context/AppContext';
 import { EffortJarItem, OptionKey, SubjectId } from '../types/knowledge';
 import { KnowledgeTree } from '../components/KnowledgeTree';
-import { MathMarkdown } from '../components/MathMarkdown';
+import {
+  MathMarkdown,
+  safeTruncateMathMarkdown,
+  stripMathToPlainText,
+} from '../components/MathMarkdown';
 import {
   AIGameMatchPair,
   AIGameSpeedQuestion,
@@ -429,9 +433,7 @@ function shuffle<T>(items: T[]): T[] {
 }
 
 function shortenText(text: string, maxLen: number): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, maxLen - 1).trim()}…`;
+  return safeTruncateMathMarkdown(text, maxLen);
 }
 
 export function GameCenterPage() {
@@ -938,7 +940,7 @@ export function GameCenterPage() {
         id: `mp_${t.id}`,
         subject: t.subject,
         left: shortenText(t.name, 54),
-        right: shortenText(rightRaw, 88),
+        right: shortenText(rightRaw, 120),
       });
     }
     return [...aiPairs, ...builtin];
@@ -1707,7 +1709,7 @@ export function GameCenterPage() {
                 className="space-y-4"
               >
                 <div className="text-base sm:text-lg font-semibold text-[#111827] dark:text-white leading-relaxed">
-                  <MathMarkdown content={currentSpeedQ.question} />
+                  <MathMarkdown content={currentSpeedQ.question} compact />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1735,7 +1737,7 @@ export function GameCenterPage() {
                           {key}.
                         </span>
                         <span className="flex-1 min-w-0">
-                          <MathMarkdown content={currentSpeedQ.options[key] ?? ''} />
+                          <MathMarkdown content={currentSpeedQ.options[key] ?? ''} compact />
                         </span>
                       </motion.button>
                     );
@@ -1902,7 +1904,7 @@ export function GameCenterPage() {
               </div>
 
               <div className="text-base sm:text-xl font-semibold text-[#111827] dark:text-white leading-relaxed min-h-[72px] flex items-center justify-center">
-                <MathMarkdown content={activeTrapCard.statement} />
+                <MathMarkdown content={activeTrapCard.statement} compact />
               </div>
 
               {!trapResult ? (
@@ -1941,7 +1943,7 @@ export function GameCenterPage() {
                     {trapResult.isCorrect ? 'Chính xác! (+5 điểm)' : 'Chưa đúng rồi!'}
                   </p>
                   <div className="text-xs sm:text-sm leading-relaxed">
-                    <MathMarkdown content={trapResult.explanation} />
+                    <MathMarkdown content={trapResult.explanation} compact />
                   </div>
                   <div className="pt-1 text-right">
                     <button
@@ -1976,7 +1978,7 @@ export function GameCenterPage() {
               {currentWordle.isAI ? ' · AI tạo' : ''}
             </span>
             <p className="text-sm text-[#374151] dark:text-[#E2E8F0]">
-              Gợi ý: {currentWordle.hint}
+              Gợi ý: <MathMarkdown content={currentWordle.hint} compact />
             </p>
           </div>
 
@@ -2023,7 +2025,7 @@ export function GameCenterPage() {
                   : `Đáp án là "${targetWord}". Cố lên lượt sau nhé!`}
               </p>
               <div className="text-xs">
-                <MathMarkdown content={currentWordle.summary} />
+                <MathMarkdown content={currentWordle.summary} compact />
               </div>
               <button
                 type="button"
@@ -2134,7 +2136,7 @@ export function GameCenterPage() {
                       }`}
                     >
                       <span className="flex-1 min-w-0 leading-snug">
-                        <MathMarkdown content={pair.left} />
+                        <MathMarkdown content={pair.left} compact />
                       </span>
                       {isMatched && <Check className="w-4 h-4 shrink-0 text-emerald-600" />}
                     </motion.button>
@@ -2167,7 +2169,7 @@ export function GameCenterPage() {
                       }`}
                     >
                       <span className="flex-1 min-w-0 leading-snug">
-                        <MathMarkdown content={pair.right} />
+                        <MathMarkdown content={pair.right} compact />
                       </span>
                       {isMatched && <Check className="w-4 h-4 shrink-0 text-emerald-600" />}
                     </motion.button>
@@ -2251,8 +2253,8 @@ export function GameCenterPage() {
                       ) : (
                         <span className="w-3 h-3 rounded-full bg-[#6B7280] shrink-0" />
                       )}
-                      <span className="truncate max-w-[200px]">
-                        {SUBJECTS[item.subject].shortName}: {item.question.replace(/\$/g, '')}
+                      <span className="truncate max-w-[220px]">
+                        {SUBJECTS[item.subject].shortName}: {stripMathToPlainText(item.question)}
                       </span>
                     </motion.button>
                   );
@@ -2329,7 +2331,7 @@ export function GameCenterPage() {
                 {currentBossQ.topicName ? ` · ${currentBossQ.topicName}` : ''}
               </div>
               <div className="text-base sm:text-lg font-semibold text-[#111827] dark:text-white leading-relaxed">
-                <MathMarkdown content={currentBossQ.question} />
+                <MathMarkdown content={currentBossQ.question} compact />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {(['A', 'B', 'C', 'D'] as OptionKey[]).map((key) => {
@@ -2355,7 +2357,7 @@ export function GameCenterPage() {
                         {key}.
                       </span>
                       <span className="flex-1 min-w-0">
-                        <MathMarkdown content={currentBossQ.options[key] ?? ''} />
+                        <MathMarkdown content={currentBossQ.options[key] ?? ''} compact />
                       </span>
                     </button>
                   );
@@ -2531,7 +2533,7 @@ export function GameCenterPage() {
               </div>
 
               <div className="text-sm sm:text-base font-semibold text-[#111827] dark:text-white leading-relaxed">
-                <MathMarkdown content={selectedStone.question} />
+                <MathMarkdown content={selectedStone.question} compact />
               </div>
 
               {selectedStone.options && selectedStone.correctAnswer ? (
@@ -2551,7 +2553,7 @@ export function GameCenterPage() {
                     >
                       <span className="font-mono font-bold">{k}.</span>
                       <span>
-                        <MathMarkdown content={selectedStone.options?.[k] ?? ''} />
+                        <MathMarkdown content={selectedStone.options?.[k] ?? ''} compact />
                       </span>
                     </button>
                   ))}
@@ -2571,7 +2573,7 @@ export function GameCenterPage() {
                 selectedStone.status === 'star') &&
                 selectedStone.explanation && (
                   <div className="rounded-xl bg-[#F6F7FB] dark:bg-[#0B0F19] p-3 text-xs text-[#374151] dark:text-[#CBD5E1]">
-                    <MathMarkdown content={selectedStone.explanation} />
+                    <MathMarkdown content={selectedStone.explanation} compact />
                   </div>
                 )}
 

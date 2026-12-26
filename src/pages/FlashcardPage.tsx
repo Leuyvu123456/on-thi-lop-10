@@ -18,7 +18,7 @@ import {
 import { SUBJECT_LIST, SUBJECTS } from '../data';
 import { useApp } from '../context/AppContext';
 import { GradeLevel, SubjectId } from '../types/knowledge';
-import { MathMarkdown } from '../components/MathMarkdown';
+import { MathMarkdown, normalizeFormulaLatex } from '../components/MathMarkdown';
 import {
   AITheoryFlashcard,
   GeminiClientError,
@@ -160,7 +160,10 @@ export function FlashcardPage() {
           grade: topic.grade,
           deckName: topic.name,
           front: `Công thức / quy tắc trọng tâm của **${topic.name}**?`,
-          back: `${topic.formulas.join('\n\n')}${
+          back: `${topic.formulas
+            .map((f) => normalizeFormulaLatex(f).content)
+            .filter(Boolean)
+            .join('\n\n')}${
             topic.formulaExplain ? `\n\n${topic.formulaExplain.trim()}` : ''
           }${
             topic.memoryTip && topic.memoryTip.trim().length > 4
@@ -722,7 +725,7 @@ export function FlashcardPage() {
                       </div>
 
                       <div className="my-4 text-center text-base sm:text-xl font-semibold text-[#111827] dark:text-white leading-relaxed">
-                        <MathMarkdown content={currentCard.front} />
+                        <MathMarkdown content={currentCard.front} compact />
                       </div>
 
                       <div className="text-center text-xs text-[#6B7280] dark:text-[#94A3B8]">
@@ -866,7 +869,7 @@ export function FlashcardPage() {
                 rows={3}
                 value={newBack}
                 onChange={(e) => setNewBack(e.target.value)}
-                placeholder="Ví dụ: $S = x_1 + x_2 = -\\frac{b}{a}$; $P = x_1x_2 = \\frac{c}{a}$"
+                placeholder="Ví dụ: $S = x_1 + x_2 = -\frac{b}{a}$; $P = x_1x_2 = \frac{c}{a}$"
                 className="w-full p-3 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F6F7FB] dark:bg-[#0B0F19] text-sm text-[#111827] dark:text-white"
               />
             </label>

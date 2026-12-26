@@ -2842,7 +2842,7 @@ window.App.KnowledgeData.toan = [
     "examTraps": [
       "Dùng nhầm $h$ thay cho $d$ khi tính $S_{xq}$."
     ],
-    "memoryTip": "Chóp = **$\frac{1}{3}$ × Đáy × Cao**; $S_{xq}$ = **Nửa chu vi × Trung đoạn**.",
+    "memoryTip": "Chóp = **$\\frac{1}{3}$ × Đáy × Cao**; $S_{xq}$ = **Nửa chu vi × Trung đoạn**.",
     "selfCheck": {
       "question": "Số mặt bên của hình chóp tam giác đều là:",
       "options": {
