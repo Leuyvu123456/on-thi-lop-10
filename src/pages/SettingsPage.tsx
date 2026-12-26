@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   CheckCircle2,
   Download,
@@ -7,14 +8,17 @@ import {
   Loader2,
   Moon,
   RefreshCw,
+  ShieldCheck,
   Sun,
   Trash2,
   Upload,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { SUBJECT_LIST, SUBJECTS } from '../data';
 import { useApp } from '../context/AppContext';
 import { GradeLevel, SubjectId } from '../types/knowledge';
-import { GeminiClientError, MODEL_FALLBACK_CHAIN, testGeminiConnection } from '../utils/gemini';
+import { GeminiClientError, testGeminiConnection } from '../utils/gemini';
 import { getDefaultExamDate } from '../utils/storage';
 import { MathMarkdown } from '../components/MathMarkdown';
 
@@ -34,6 +38,8 @@ export function SettingsPage() {
     settings,
     updateSettings,
     toggleTheme,
+    toggleSfx,
+    extras,
     exportBackup,
     importBackup,
     resetProgress,
@@ -242,9 +248,8 @@ export function SettingsPage() {
               Gemini API Key cá nhân
             </h2>
             <p className="text-xs text-[#6B7280] dark:text-[#94A3B8] leading-relaxed">
-              Khóa được lưu riêng trong trình duyệt máy bạn để dùng Thi thử AI, Gia sư AI streaming và
-              tạo Flashcard. Tự động dự phòng chuỗi model:{' '}
-              <span className="font-mono text-[11px]">{MODEL_FALLBACK_CHAIN.join(' → ')}</span>.
+              Khóa được lưu riêng trong trình duyệt trên máy này để dùng Thi thử AI, Gia sư AI và tạo
+              thẻ ghi nhớ. Khi bận mạng, ứng dụng tự động chuyển dự phòng để phản hồi ổn định.
             </p>
           </div>
 
@@ -374,20 +379,63 @@ export function SettingsPage() {
               <span>{settings.theme === 'dark' ? 'Chế độ sáng' : 'Chế độ tối'}</span>
             </button>
           </div>
+
+          <div className="pt-3 border-t border-[#E5E7EB] dark:border-white/10 flex items-center justify-between gap-4">
+            <div>
+              <div className="text-sm font-medium text-[#111827] dark:text-white">
+                Âm thanh hiệu ứng
+              </div>
+              <div className="text-xs text-[#6B7280] dark:text-[#94A3B8]">
+                {settings.sfxEnabled !== false
+                  ? 'Đang bật tiếng nhỏ khi trả lời, mở rương và lập kỷ lục'
+                  : 'Đang tắt âm thanh trong trò chơi'}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={toggleSfx}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#E5E7EB] dark:border-white/10 text-sm font-medium text-[#111827] dark:text-[#F1F5F9] hover:border-[#4F46E5]/50 cursor-pointer whitespace-nowrap"
+            >
+              {settings.sfxEnabled !== false ? (
+                <Volume2 className="w-4 h-4 text-[#0D9488]" />
+              ) : (
+                <VolumeX className="w-4 h-4 text-[#6B7280]" />
+              )}
+              <span>{settings.sfxEnabled !== false ? 'Đang bật' : 'Đang tắt'}</span>
+            </button>
+          </div>
+
+          <div className="pt-3 border-t border-[#E5E7EB] dark:border-white/10 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShieldCheck className="w-5 h-5 text-sky-500 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-sm font-medium text-[#111827] dark:text-white">
+                  Khiên giữ chuỗi ({extras.streakShield.count}/{extras.streakShield.maxCount})
+                </div>
+                <div className="text-xs text-[#6B7280] dark:text-[#94A3B8] truncate">
+                  Tự bảo vệ chuỗi học nếu lỡ nghỉ 1 ngày
+                </div>
+              </div>
+            </div>
+            <Link
+              to="/path"
+              className="inline-flex items-center px-3.5 py-2 rounded-xl border border-[#E5E7EB] dark:border-white/10 text-xs font-semibold text-[#4F46E5] dark:text-[#A5B4FC] hover:border-[#4F46E5]/50 whitespace-nowrap shrink-0"
+            >
+              Quản lý →
+            </Link>
+          </div>
         </section>
       </div>
 
-      {/* 3. Sao lưu JSON & Nguồn dữ liệu */}
+      {/* 3. Sao lưu dữ liệu & Kho bài học */}
       <section className="rounded-2xl bg-white dark:bg-[#131A2A] border border-[#E5E7EB] dark:border-white/10 p-5 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-[#111827] dark:text-white">
-              Sao lưu &amp; Kho dữ liệu
+              Sao lưu &amp; Kho bài học
             </h2>
             <p className="text-xs text-[#6B7280] dark:text-[#94A3B8] tabular-nums leading-relaxed">
-              Đang nạp <strong>{stats.total}</strong> chuyên đề ({stats.examFocusCount} trọng tâm thi 10) ·{' '}
-              {stats.knowledgeSourceCount} bài từ <code>Knowledge</code> · {stats.externalCount} bài từ{' '}
-              <code>VerifiedContent</code>.
+              Đang có <strong>{stats.total}</strong> chuyên đề ({stats.examFocusCount} bài trọng tâm thi vào lớp 10).
             </p>
           </div>
         </div>
@@ -399,7 +447,7 @@ export function SettingsPage() {
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
           >
             <Download className="w-4 h-4" />
-            <span>Xuất JSON</span>
+            <span>Tải bản sao lưu</span>
           </button>
 
           <button
@@ -408,7 +456,7 @@ export function SettingsPage() {
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#E5E7EB] dark:border-white/10 text-sm font-medium text-[#111827] dark:text-[#F1F5F9] hover:border-[#4F46E5]/50 transition-colors cursor-pointer whitespace-nowrap"
           >
             <Upload className="w-4 h-4" />
-            <span>Nhập JSON</span>
+            <span>Khôi phục dữ liệu</span>
           </button>
           <input
             ref={fileInputRef}

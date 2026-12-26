@@ -1,13 +1,21 @@
+import { Link } from 'react-router-dom';
 import { motion } from 'motion/react';
+import { ArrowRight } from 'lucide-react';
 import { TreeLevelInfo } from '../types/knowledge';
 
 interface KnowledgeTreeProps {
   levelInfo: TreeLevelInfo;
   points: number;
   compact?: boolean;
+  showPathLink?: boolean;
 }
 
-export function KnowledgeTree({ levelInfo, points, compact = false }: KnowledgeTreeProps) {
+export function KnowledgeTree({
+  levelInfo,
+  points,
+  compact = false,
+  showPathLink = false,
+}: KnowledgeTreeProps) {
   const { level, name, description, nextPoints, progressPercent } = levelInfo;
 
   return (
@@ -138,6 +146,16 @@ export function KnowledgeTree({ levelInfo, points, compact = false }: KnowledgeT
             <span>{nextPoints !== null ? `Cần ${nextPoints} điểm lên cấp` : 'Đạt cấp tối đa'}</span>
           </div>
         </div>
+
+        {showPathLink && (
+          <Link
+            to="/path"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4F46E5] dark:text-[#818CF8] hover:underline pt-0.5"
+          >
+            <span>Lộ trình &amp; Huy hiệu</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        )}
       </div>
     </div>
   );

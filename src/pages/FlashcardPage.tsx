@@ -74,6 +74,7 @@ export function FlashcardPage() {
     toggleFlashcardMastered,
     hasApiKey,
     settings,
+    derived,
     showToast,
   } = useApp();
 
@@ -501,7 +502,7 @@ export function FlashcardPage() {
             <span>Flashcard Lý thuyết</span>
           </h1>
           <p className="mt-1 text-sm text-[#4B5563] dark:text-[#94A3B8]">
-            100% khái niệm, công thức KaTeX, mẹo nhớ và bẫy lý thuyết — không lẫn bài tập dài.
+            Khái niệm, công thức, mẹo nhớ và bẫy lý thuyết ngắn gọn — không lẫn bài tập dài.
           </p>
         </div>
 
@@ -710,8 +711,13 @@ export function FlashcardPage() {
                           {SUBJECTS[currentCard.subject].shortName}
                           {currentCard.grade ? ` · Lớp ${currentCard.grade}` : ''}
                         </span>
-                        <span className="text-[#6B7280] dark:text-[#94A3B8] font-medium">
-                          {currentCard.tag}
+                        <span className="text-[#6B7280] dark:text-[#94A3B8] font-medium inline-flex items-center gap-1.5">
+                          {derived.equippedStickerMeta.previewValue && (
+                            <span className="text-base leading-none" aria-hidden="true">
+                              {derived.equippedStickerMeta.previewValue}
+                            </span>
+                          )}
+                          <span>{currentCard.tag}</span>
                         </span>
                       </div>
 
@@ -855,7 +861,7 @@ export function FlashcardPage() {
             </label>
 
             <label className="block space-y-1 text-xs font-medium text-[#4B5563] dark:text-[#94A3B8]">
-              <span>Mặt sau (định nghĩa / KaTeX / mẹo nhớ)</span>
+              <span>Mặt sau (định nghĩa / công thức / mẹo nhớ)</span>
               <textarea
                 rows={3}
                 value={newBack}
@@ -960,7 +966,7 @@ export function FlashcardPage() {
                 <span>AI tạo bộ thẻ lý thuyết</span>
               </h2>
               <p className="text-sm text-[#4B5563] dark:text-[#94A3B8]">
-                Chỉ sinh thẻ khái niệm, công thức KaTeX, từ vựng và cấu trúc ngữ pháp kèm mẹo nhớ nhanh (không sinh bài tập dài).
+                Chỉ sinh thẻ khái niệm, công thức, từ vựng và cấu trúc ngữ pháp kèm mẹo nhớ nhanh (không sinh bài tập dài).
               </p>
             </div>
 

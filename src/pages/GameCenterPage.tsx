@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { createPortal } from 'react-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { useAutoAnimate } from '@formkit/auto-animate/react';
 import confetti from 'canvas-confetti';
 import {
+  ArrowRight,
   Award,
   Check,
   Delete,
@@ -14,16 +16,17 @@ import {
   Lock,
   Play,
   RotateCcw,
+  Share2,
   ShieldAlert,
   Sparkles,
   Star,
+  Swords,
   Timer,
   Trash2,
   Trophy,
   X,
 } from 'lucide-react';
 import { SUBJECT_LIST, SUBJECTS } from '../data';
-import { BADGE_LIST } from '../data/gamification';
 import { useApp } from '../context/AppContext';
 import { EffortJarItem, OptionKey, SubjectId } from '../types/knowledge';
 import { KnowledgeTree } from '../components/KnowledgeTree';
@@ -40,8 +43,26 @@ import {
   generateWordleGameWords,
 } from '../utils/gemini';
 import { loadAIGameCache, saveAIGameCache } from '../utils/storage';
+import { playSfx } from '../utils/sfx';
 
-type GameTab = 'speed' | 'trap' | 'wordle' | 'match' | 'jar';
+type GameTab = 'speed' | 'trap' | 'wordle' | 'match' | 'jar' | 'boss';
+
+const FUNNY_TRAP_COMMENTS = [
+  'Bẫy nhẹ thôi, vào phòng thi đừng sập lần hai nhé!',
+  'Ơ kìa, suýt nữa bị đề bài lừa một vố đau!',
+  'Ghi sổ ngay — câu này rất hay xuất hiện trong đề thi.',
+  'Không sao, sai lúc luyện còn hơn sai lúc thi!',
+];
+
+function getCardThemeClass(themeKey: string): string {
+  if (themeKey === 'slate') {
+    return 'bg-slate-50 dark:bg-[#0F172A] border-slate-300/70 dark:border-slate-700/70';
+  }
+  if (themeKey === 'aurora') {
+    return 'bg-gradient-to-br from-[#EEF2FF]/70 via-white to-[#ECFEFF]/70 dark:from-[#1E1B4B]/55 dark:via-[#131A2A] dark:to-[#083344]/45 border-cyan-300/60 dark:border-cyan-500/30';
+  }
+  return 'bg-white dark:bg-[#131A2A] border-[#E5E7EB] dark:border-white/10';
+}
 
 const LEGACY_AI_GAME_BANK_KEY = 'onthi10_ai_game_bank_v1';
 
@@ -95,6 +116,7 @@ function saveAIGameBank(bank: AIGameBank): void {
 
 interface SpeedQuestion {
   topicId: string;
+  topicName?: string;
   subject: SubjectId;
   question: string;
   options: Record<OptionKey, string>;
@@ -420,10 +442,19 @@ export function GameCenterPage() {
     convertJarItemToStar,
     treePoints,
     treeLevel,
+    streak,
     addTreePoints,
-    unlockedBadges,
     gameHighScores,
     updateGameHighScore,
+    recordSpeedRunOutcome,
+    recordWordleWin,
+    recordMatchWin,
+    completeDailyMission,
+    recordBossResult,
+    addTrapLog,
+    extras,
+    derived,
+    openShareCard,
     recordStudyActivity,
     openAISidebar,
     hasApiKey,
@@ -431,8 +462,30 @@ export function GameCenterPage() {
     showToast,
   } = useApp();
 
-  const [subjectFilter, setSubjectFilter] = useState<SubjectId | 'all'>('all');
-  const [activeTab, setActiveTab] = useState<GameTab>('speed');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [subjectFilter, setSubjectFilter] = useState<SubjectId | 'all'>(() => {
+    const p = searchParams.get('subject');
+    return p && SUBJECT_LIST.includes(p as SubjectId) ? (p as SubjectId) : 'all';
+  });
+  const [activeTab, setActiveTab] = useState<GameTab>(() => {
+    const t = searchParams.get('tab');
+    const valid: GameTab[] = ['speed', 'trap', 'wordle', 'match', 'jar', 'boss'];
+    return t && valid.includes(t as GameTab) ? (t as GameTab) : 'speed';
+  });
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    const valid: GameTab[] = ['speed', 'trap', 'wordle', 'match', 'jar', 'boss'];
+    if (t && valid.includes(t as GameTab)) {
+      setActiveTab(t as GameTab);
+    }
+    const s = searchParams.get('subject');
+    if (s === 'all' || (s && SUBJECT_LIST.includes(s as SubjectId))) {
+      setSubjectFilter(s as SubjectId | 'all');
+    }
+  }, [searchParams]);
+
+  const cardThemeClass = getCardThemeClass(derived.equippedCardThemeMeta.previewValue);
 
   const [aiBank, setAiBank] = useState<AIGameBank>(() => loadAIGameBank());
   const [aiGenerating, setAiGenerating] = useState<GameTab | null>(null);
@@ -479,6 +532,7 @@ export function GameCenterPage() {
       if (t.selfCheck?.question && t.selfCheck.options && t.selfCheck.answer) {
         builtin.push({
           topicId: t.id,
+          topicName: t.name,
           subject: t.subject,
           question: t.selfCheck.question,
           options: t.selfCheck.options,
@@ -490,6 +544,34 @@ export function GameCenterPage() {
     return [...aiItems, ...builtin];
   }, [topics, subjectFilter, aiBank.speed]);
 
+  const allSubjectSpeedPool = useMemo<SpeedQuestion[]>(() => {
+    const builtin: SpeedQuestion[] = [];
+    for (const t of topics) {
+      if (t.selfCheck?.question && t.selfCheck.options && t.selfCheck.answer) {
+        builtin.push({
+          topicId: t.id,
+          topicName: t.name,
+          subject: t.subject,
+          question: t.selfCheck.question,
+          options: t.selfCheck.options,
+          answer: t.selfCheck.answer,
+          explanation: t.selfCheck.explanation || t.memoryTip || '',
+        });
+      }
+    }
+    const aiAll: SpeedQuestion[] = aiBank.speed.map((q) => ({
+      topicId: q.id,
+      subject: q.subject,
+      question: q.question,
+      options: q.options,
+      answer: q.answer,
+      explanation: q.explanation,
+      isAI: true,
+    }));
+    return [...aiAll, ...builtin];
+  }, [topics, aiBank.speed]);
+
+  const [speedMode, setSpeedMode] = useState<'60s' | '45s'>('60s');
   const [speedRunning, setSpeedRunning] = useState(false);
   const [speedFinished, setSpeedFinished] = useState(false);
   const [timeLeft, setTimeLeft] = useState(60);
@@ -497,6 +579,7 @@ export function GameCenterPage() {
   const [speedIndex, setSpeedIndex] = useState(0);
   const [speedScore, setSpeedScore] = useState(0);
   const [speedCombo, setSpeedCombo] = useState(0);
+  const [speedMaxCombo, setSpeedMaxCombo] = useState(0);
   const [speedWrong, setSpeedWrong] = useState<SpeedQuestion[]>([]);
   const [speedFeedback, setSpeedFeedback] = useState<{
     chosen: OptionKey;
@@ -504,20 +587,39 @@ export function GameCenterPage() {
   } | null>(null);
   const [speedIsRecord, setSpeedIsRecord] = useState(false);
   const feedbackTimerRef = useRef<number | null>(null);
+  const speedRunDuration = speedMode === '45s' ? 45 : 60;
 
   const finishSpeedGame = useCallback(() => {
     setSpeedRunning(false);
     setSpeedFinished(true);
-    const isRecord = updateGameHighScore('speed60s', speedScore);
+    const is45 = speedMode === '45s';
+    const { isRecord } = recordSpeedRunOutcome({
+      score: speedScore,
+      maxCombo: speedMaxCombo,
+      isBreakthrough45: is45,
+      hadWrong: speedWrong.length > 0,
+    });
     setSpeedIsRecord(isRecord);
     if (isRecord && speedScore > 0) {
+      playSfx('record');
       confetti({ particleCount: 90, spread: 80, origin: { y: 0.6 } });
+    } else if (speedScore > 0) {
+      playSfx('ding');
     }
     if (speedScore > 0) {
-      addTreePoints(Math.min(30, Math.floor(speedScore / 15) + 5));
+      const basePts = Math.min(30, Math.floor(speedScore / 15) + 5);
+      addTreePoints(is45 ? Math.round(basePts * 1.5) : basePts);
       recordStudyActivity();
     }
-  }, [speedScore, updateGameHighScore, addTreePoints, recordStudyActivity]);
+  }, [
+    speedMode,
+    speedScore,
+    speedMaxCombo,
+    speedWrong.length,
+    recordSpeedRunOutcome,
+    addTreePoints,
+    recordStudyActivity,
+  ]);
 
   useEffect(() => {
     if (!speedRunning) return;
@@ -539,20 +641,24 @@ export function GameCenterPage() {
     }
   }, [speedRunning, timeLeft, finishSpeedGame]);
 
-  const startSpeedGame = (customQueue?: SpeedQuestion[]) => {
+  const startSpeedGame = (customQueue?: SpeedQuestion[], overrideMode?: '60s' | '45s') => {
+    const modeToUse = overrideMode ?? speedMode;
     const source = customQueue ?? speedPool;
     if (source.length === 0) {
       showToast('Chưa có câu hỏi cho môn này.', 'error');
       return;
     }
+    playSfx('click');
+    setSpeedMode(modeToUse);
     setSpeedQueue(customQueue ? customQueue : shuffle(source));
     setSpeedIndex(0);
     setSpeedScore(0);
     setSpeedCombo(0);
+    setSpeedMaxCombo(0);
     setSpeedWrong([]);
     setSpeedFeedback(null);
     setSpeedIsRecord(false);
-    setTimeLeft(60);
+    setTimeLeft(modeToUse === '45s' ? 45 : 60);
     setSpeedFinished(false);
     setSpeedRunning(true);
   };
@@ -565,16 +671,36 @@ export function GameCenterPage() {
     if (isCorrect) {
       const nextCombo = speedCombo + 1;
       const mult = nextCombo >= 6 ? 4 : nextCombo >= 4 ? 3 : nextCombo >= 2 ? 2 : 1;
+      const modeBonus = speedMode === '45s' ? 1.5 : 1;
       setSpeedCombo(nextCombo);
-      setSpeedScore((s) => s + 10 * mult);
+      setSpeedMaxCombo((m) => Math.max(m, nextCombo));
+      setSpeedScore((s) => s + Math.round(10 * mult * modeBonus));
+      playSfx('correct');
       setSpeedFeedback({ chosen: choice, correct: currentQ.answer });
       feedbackTimerRef.current = window.setTimeout(() => {
         setSpeedFeedback(null);
         setSpeedIndex((i) => i + 1);
       }, 320);
     } else {
+      playSfx('wrong');
       setSpeedCombo(0);
       setSpeedWrong((prev) => [...prev, currentQ]);
+      addEffortJarItem({
+        subject: currentQ.subject,
+        topicId: currentQ.topicId,
+        topicName: currentQ.topicName,
+        reason: speedMode === '45s' ? 'Đột phá 45s' : 'Thử thách 60s',
+        question: currentQ.question,
+        options: currentQ.options,
+        correctAnswer: currentQ.answer,
+        explanation: currentQ.explanation,
+      });
+      addTrapLog({
+        subject: currentQ.subject,
+        topicName: currentQ.topicName || SUBJECTS[currentQ.subject].shortName,
+        quote: FUNNY_TRAP_COMMENTS[Math.floor(Math.random() * FUNNY_TRAP_COMMENTS.length)],
+        source: 'speed',
+      });
       setSpeedFeedback({ chosen: choice, correct: currentQ.answer });
       feedbackTimerRef.current = window.setTimeout(() => {
         setSpeedFeedback(null);
@@ -589,18 +715,22 @@ export function GameCenterPage() {
     };
   }, []);
 
+  const weakTopicsSummary = useMemo(() => {
+    const counts = new Map<string, { subject: SubjectId; name: string; count: number }>();
+    for (const q of speedWrong) {
+      const label = q.topicName || SUBJECTS[q.subject].shortName;
+      const key = `${q.subject}:${label}`;
+      const existing = counts.get(key);
+      if (existing) existing.count += 1;
+      else counts.set(key, { subject: q.subject, name: label, count: 1 });
+    }
+    return Array.from(counts.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 3);
+  }, [speedWrong]);
+
   const pushMissedToJar = () => {
-    speedWrong.forEach((q) => {
-      addEffortJarItem({
-        subject: q.subject,
-        topicId: q.topicId,
-        question: q.question,
-        options: q.options,
-        correctAnswer: q.answer,
-        explanation: q.explanation,
-      });
-    });
-    showToast(`Đã thả ${speedWrong.length} câu sai vào Hũ nỗ lực.`, 'success');
+    showToast(`Đã lưu ${speedWrong.length} câu sai vào Hũ nỗ lực.`, 'success');
     setActiveTab('jar');
   };
 
@@ -650,7 +780,9 @@ export function GameCenterPage() {
     (userSaysTrap: boolean) => {
       if (!activeTrapCard || trapResult) return;
       const isCorrect = userSaysTrap === activeTrapCard.isTrap;
+      completeDailyMission('trap');
       if (isCorrect) {
+        playSfx('correct');
         const nextStreak = trapStreak + 1;
         setTrapStreak(nextStreak);
         const isRecord = updateGameHighScore('trapHunterBest', nextStreak);
@@ -660,14 +792,38 @@ export function GameCenterPage() {
         addTreePoints(5);
         recordStudyActivity();
       } else {
+        playSfx('wrong');
         setTrapStreak(0);
+        addEffortJarItem({
+          subject: activeTrapCard.subject,
+          topicName: activeTrapCard.topicName,
+          reason: 'Đúng hay Bẫy?',
+          question: activeTrapCard.statement,
+          explanation: activeTrapCard.explanation,
+        });
+        addTrapLog({
+          subject: activeTrapCard.subject,
+          topicName: activeTrapCard.topicName,
+          quote: activeTrapCard.statement.slice(0, 140),
+          source: 'trap',
+        });
       }
       setTrapResult({
         isCorrect,
         explanation: activeTrapCard.explanation,
       });
     },
-    [activeTrapCard, trapResult, trapStreak, updateGameHighScore, addTreePoints, recordStudyActivity]
+    [
+      activeTrapCard,
+      trapResult,
+      trapStreak,
+      completeDailyMission,
+      updateGameHighScore,
+      addTreePoints,
+      recordStudyActivity,
+      addEffortJarItem,
+      addTrapLog,
+    ]
   );
 
   const nextTrapCard = useCallback(() => {
@@ -742,11 +898,12 @@ export function GameCenterPage() {
       setCurrentGuess('');
       if (currentGuess === targetWord) {
         setWordleWon(true);
-        updateGameHighScore('wordleWins', 1);
+        recordWordleWin(currentWordle.subject);
         addTreePoints(20);
         recordStudyActivity();
         confetti({ particleCount: 75, spread: 75, origin: { y: 0.65 } });
       } else if (nextGuesses.length >= maxAttempts) {
+        playSfx('wrong');
         setWordleLost(true);
       }
       return;
@@ -853,12 +1010,16 @@ export function GameCenterPage() {
       setSelectedRightId(null);
       if (nextMatched.length === matchRoundPairs.length && matchRoundPairs.length > 0) {
         setMatchDone(true);
+        recordMatchWin(matchSeconds);
         addTreePoints(15);
         recordStudyActivity();
         confetti({ particleCount: 70, spread: 70, origin: { y: 0.62 } });
         showToast('Ghép đúng toàn bộ! (+15 điểm Cây tri thức)', 'success');
+      } else {
+        playSfx('click');
       }
     } else {
+      playSfx('wrong');
       setMatchMistake({ leftId, rightId });
       matchMistakeTimerRef.current = window.setTimeout(() => {
         setMatchMistake(null);
@@ -926,7 +1087,7 @@ export function GameCenterPage() {
 
   /* ===== GỌI AI TẠO CÂU HỎI / THẺ MỚI CHO TỪNG TRÒ CHƠI (BATCH GỌN 5–6 MỤC, FALLBACK KHO CÓ SẴN) ===== */
   const handleGenerateGameContent = async (target: GameTab) => {
-    if (target === 'jar' || aiGenerating !== null) return;
+    if (target === 'jar' || target === 'boss' || aiGenerating !== null) return;
     setAiError('');
     if (!hasApiKey) {
       setAiError('Bạn chưa thêm Gemini API Key. Vào mục Cài đặt để bật AI soạn câu hỏi mới nhé.');
@@ -1075,18 +1236,111 @@ export function GameCenterPage() {
     setSelectedStone(null);
   };
 
+  /* ===== BOSS CUỐI TUẦN (10 CÂU TỔNG HỢP 4 MÔN, SAI ≤ 2 LÀ VƯỢT) ===== */
+  const [bossRunning, setBossRunning] = useState(false);
+  const [bossFinished, setBossFinished] = useState(false);
+  const [bossQueue, setBossQueue] = useState<SpeedQuestion[]>([]);
+  const [bossIdx, setBossIdx] = useState(0);
+  const [bossCorrectCount, setBossCorrectCount] = useState(0);
+  const [bossFeedback, setBossFeedback] = useState<{
+    chosen: OptionKey;
+    correct: OptionKey;
+  } | null>(null);
+  const [bossResultInfo, setBossResultInfo] = useState<{
+    cleared: boolean;
+    firstClear: boolean;
+  } | null>(null);
+  const bossTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (bossTimerRef.current) window.clearTimeout(bossTimerRef.current);
+    };
+  }, []);
+
+  const startBossFight = () => {
+    const picked: SpeedQuestion[] = [];
+    for (const sid of SUBJECT_LIST) {
+      const subPool = shuffle(allSubjectSpeedPool.filter((q) => q.subject === sid));
+      picked.push(...subPool.slice(0, 2));
+    }
+    const usedIds = new Set(picked.map((q) => `${q.topicId}:${q.question}`));
+    const remainder = shuffle(
+      allSubjectSpeedPool.filter((q) => !usedIds.has(`${q.topicId}:${q.question}`))
+    );
+    const full = shuffle([...picked, ...remainder].slice(0, 10));
+    if (full.length < 5) {
+      showToast('Chưa đủ câu hỏi tổng hợp cho Boss cuối tuần.', 'error');
+      return;
+    }
+    playSfx('click');
+    setBossQueue(full);
+    setBossIdx(0);
+    setBossCorrectCount(0);
+    setBossFeedback(null);
+    setBossResultInfo(null);
+    setBossFinished(false);
+    setBossRunning(true);
+  };
+
+  const handleBossAnswer = (choice: OptionKey) => {
+    if (!bossRunning || bossFeedback) return;
+    const q = bossQueue[bossIdx];
+    if (!q) return;
+    const isCorrect = choice === q.answer;
+    const nextCorrect = isCorrect ? bossCorrectCount + 1 : bossCorrectCount;
+    if (isCorrect) {
+      playSfx('correct');
+      setBossCorrectCount(nextCorrect);
+    } else {
+      playSfx('wrong');
+      addEffortJarItem({
+        subject: q.subject,
+        topicId: q.topicId,
+        topicName: q.topicName,
+        reason: 'Boss cuối tuần',
+        question: q.question,
+        options: q.options,
+        correctAnswer: q.answer,
+        explanation: q.explanation,
+      });
+      addTrapLog({
+        subject: q.subject,
+        topicName: q.topicName || SUBJECTS[q.subject].shortName,
+        quote: FUNNY_TRAP_COMMENTS[Math.floor(Math.random() * FUNNY_TRAP_COMMENTS.length)],
+        source: 'boss',
+      });
+    }
+    setBossFeedback({ chosen: choice, correct: q.answer });
+    bossTimerRef.current = window.setTimeout(() => {
+      setBossFeedback(null);
+      if (bossIdx + 1 >= bossQueue.length) {
+        setBossRunning(false);
+        setBossFinished(true);
+        const res = recordBossResult(nextCorrect);
+        setBossResultInfo(res);
+        if (res.cleared) {
+          confetti({ particleCount: 110, spread: 85, origin: { y: 0.58 } });
+        }
+      } else {
+        setBossIdx((i) => i + 1);
+      }
+    }, 650);
+  };
+
   const currentSpeedQ = speedQueue[speedIndex % Math.max(1, speedQueue.length)];
+  const currentBossQ = bossQueue[bossIdx];
   const currentMult =
     speedCombo >= 6 ? 4 : speedCombo >= 4 ? 3 : speedCombo >= 2 ? 2 : 1;
 
-  const activeAIGenLabel: Record<Exclude<GameTab, 'jar'>, string> = {
+  const activeAIGenLabel: Record<Exclude<GameTab, 'jar' | 'boss'>, string> = {
     speed: 'AI soạn câu hỏi mới',
     trap: 'AI soạn thẻ Bẫy mới',
     wordle: 'AI tạo từ khóa mới',
     match: 'AI tạo cặp thẻ mới',
   };
 
-  const activeAICount: Record<Exclude<GameTab, 'jar'>, number> = {
+  const activeAICount: Record<Exclude<GameTab, 'jar' | 'boss'>, number> = {
     speed: aiBank.speed.length,
     trap: aiBank.trap.length,
     wordle: aiBank.wordle.length,
@@ -1140,8 +1394,8 @@ export function GameCenterPage() {
         </div>
       </div>
 
-      {/* Thanh chọn 5 trò chơi */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+      {/* Thanh chọn 6 trò chơi (gồm Boss cuối tuần) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
         {(
           [
             {
@@ -1166,13 +1420,25 @@ export function GameCenterPage() {
               id: 'match',
               label: 'Ghép cặp nhanh',
               icon: Link2,
-              stat: `${matchPool.length} cặp sẵn có`,
+              stat: gameHighScores.matchBestSec
+                ? `Tốt nhất: ${gameHighScores.matchBestSec}s`
+                : `${matchPool.length} cặp sẵn có`,
             },
             {
               id: 'jar',
               label: 'Hũ nỗ lực',
               icon: Star,
               stat: `${stoneItems.length} đá · ${starItems.length} sao`,
+            },
+            {
+              id: 'boss',
+              label: 'Boss cuối tuần',
+              icon: Swords,
+              stat: derived.bossClearedThisWeek
+                ? `Đã vượt (${extras.boss.bestScore}/10)`
+                : derived.bossOpenNow
+                ? 'Đang mở · 10 câu'
+                : 'Mở Thứ 7 – CN',
             },
           ] as const
         ).map(({ id, label, icon: Icon, stat }) => {
@@ -1185,10 +1451,17 @@ export function GameCenterPage() {
               onClick={() => {
                 setActiveTab(id);
                 setAiError('');
+                setSearchParams((prev) => {
+                  const next = new URLSearchParams(prev);
+                  next.set('tab', id);
+                  return next;
+                }, { replace: true });
               }}
               className={`rounded-2xl p-3.5 text-left border transition-colors cursor-pointer flex flex-col gap-1 ${
                 active
-                  ? 'bg-[#4F46E5] text-white border-[#4F46E5]'
+                  ? id === 'boss'
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-[#4F46E5] text-white border-[#4F46E5]'
                   : 'bg-white dark:bg-[#131A2A] border-[#E5E7EB] dark:border-white/10 text-[#111827] dark:text-white hover:border-[#4F46E5]/50'
               }`}
             >
@@ -1198,7 +1471,7 @@ export function GameCenterPage() {
               </span>
               <span
                 className={`text-[11px] tabular-nums truncate ${
-                  active ? 'text-indigo-100' : 'text-[#6B7280] dark:text-[#94A3B8]'
+                  active ? 'text-white/85' : 'text-[#6B7280] dark:text-[#94A3B8]'
                 }`}
               >
                 {stat}
@@ -1209,7 +1482,7 @@ export function GameCenterPage() {
       </div>
 
       {/* Thanh bổ sung câu hỏi mới bằng AI cho 4 trò chơi */}
-      {activeTab !== 'jar' && (
+      {activeTab !== 'jar' && activeTab !== 'boss' && (
         <div className="rounded-2xl bg-white dark:bg-[#131A2A] border border-[#E5E7EB] dark:border-white/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="min-w-0">
             <p className="text-xs sm:text-sm text-[#374151] dark:text-[#E2E8F0]">
@@ -1274,19 +1547,67 @@ export function GameCenterPage() {
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.16, ease: 'easeOut' }}
-          className="rounded-2xl bg-white dark:bg-[#131A2A] border border-[#E5E7EB] dark:border-white/10 p-6 space-y-5 will-change-[transform,opacity]"
+          className={`rounded-2xl border p-6 space-y-5 will-change-[transform,opacity] ${cardThemeClass}`}
         >
           {!speedRunning && !speedFinished && (
-            <div className="text-center py-6 space-y-4 max-w-md mx-auto">
+            <div className="text-center py-6 space-y-4 max-w-lg mx-auto">
               <div className="w-14 h-14 mx-auto rounded-2xl bg-[#4F46E5]/10 text-[#4F46E5] flex items-center justify-center">
                 <Timer className="w-7 h-7" />
               </div>
               <h2 className="text-xl font-bold text-[#111827] dark:text-white">
-                Thử thách 60 giây
+                {speedMode === '45s' ? 'Đột phá 45 giây (x1.5 điểm)' : 'Thử thách 60 giây'}
               </h2>
               <p className="text-sm text-[#4B5563] dark:text-[#94A3B8]">
-                Trả lời nhanh liên tiếp từ {speedPool.length} câu hỏi để nhân hệ số Combo x2, x3, x4 và phá kỷ lục!
+                Trả lời nhanh liên tiếp từ {speedPool.length} câu hỏi để nhân hệ số Combo x2, x3, x4 và vượt mốc kỷ lục cũ.
               </p>
+
+              {/* Chọn chế độ 60s thường / 45s Đột phá (Cấp 4+) */}
+              <div className="inline-flex p-1 rounded-xl bg-[#F3F4F6] dark:bg-[#0B0F19] border border-[#E5E7EB] dark:border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setSpeedMode('60s')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                    speedMode === '60s'
+                      ? 'bg-white dark:bg-[#1E293B] text-[#111827] dark:text-white shadow-sm'
+                      : 'text-[#6B7280] dark:text-[#94A3B8]'
+                  }`}
+                >
+                  Thường 60s
+                </button>
+                <button
+                  type="button"
+                  disabled={!derived.breakthrough45Unlocked}
+                  onClick={() => setSpeedMode('45s')}
+                  title={
+                    derived.breakthrough45Unlocked
+                      ? 'Chế độ Đột phá 45s x1.5 điểm'
+                      : 'Đạt Cấp 4 — Cây ra hoa để mở khóa'
+                  }
+                  className={`inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg text-xs font-semibold ${
+                    !derived.breakthrough45Unlocked
+                      ? 'text-[#9CA3AF] cursor-not-allowed'
+                      : speedMode === '45s'
+                      ? 'bg-pink-600 text-white shadow-sm cursor-pointer'
+                      : 'text-[#6B7280] dark:text-[#94A3B8] cursor-pointer'
+                  }`}
+                >
+                  {!derived.breakthrough45Unlocked && <Lock className="w-3 h-3" />}
+                  <span>Đột phá 45s (x1.5)</span>
+                </button>
+              </div>
+
+              {(gameHighScores.speed60s > 0 || (gameHighScores.speed60sLast ?? 0) > 0) && (
+                <div className="text-xs text-[#6B7280] dark:text-[#94A3B8] flex items-center justify-center gap-4 tabular-nums">
+                  <span>Kỷ lục 60s: <strong>{gameHighScores.speed60s}đ</strong></span>
+                  {(gameHighScores.speed60sLast ?? 0) > 0 && (
+                    <span>Lượt trước: <strong>{gameHighScores.speed60sLast}đ</strong></span>
+                  )}
+                  {(gameHighScores.speed45sBest ?? 0) > 0 && (
+                    <span>Kỷ lục 45s: <strong>{gameHighScores.speed45sBest}đ</strong></span>
+                  )}
+                </div>
+              )}
+
               <motion.button
                 type="button"
                 whileTap={{ scale: 0.96 }}
@@ -1306,6 +1627,11 @@ export function GameCenterPage() {
                   <span className="font-mono tabular-nums text-lg font-bold px-3 py-1 rounded-xl bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400">
                     {timeLeft}s
                   </span>
+                  {speedMode === '45s' && (
+                    <span className="text-xs font-bold px-2.5 py-1 rounded-xl bg-pink-100 dark:bg-pink-500/20 text-pink-700 dark:text-pink-300">
+                      x1.5 điểm
+                    </span>
+                  )}
                   {currentMult > 1 && (
                     <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300">
                       <Flame className="w-3.5 h-3.5" />
@@ -1323,13 +1649,50 @@ export function GameCenterPage() {
                 </div>
               </div>
 
+              {/* Thanh Ghost Run so sánh tiến độ với kỷ lục / lượt trước */}
+              {(() => {
+                const ghostTarget =
+                  speedMode === '45s'
+                    ? gameHighScores.speed45sBest ?? 0
+                    : gameHighScores.speed60s || gameHighScores.speed60sLast || 0;
+                if (ghostTarget <= 0) return null;
+                const diff = speedScore - ghostTarget;
+                const ratio = Math.min(100, Math.round((speedScore / ghostTarget) * 100));
+                return (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] font-medium tabular-nums text-[#6B7280] dark:text-[#94A3B8]">
+                      <span>So với kỷ lục ({ghostTarget}đ)</span>
+                      <span
+                        className={
+                          diff >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400 font-bold'
+                            : 'text-[#6B7280] dark:text-[#94A3B8]'
+                        }
+                      >
+                        {diff >= 0 ? `Vượt +${diff}đ!` : `Còn ${Math.abs(diff)}đ`}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[#F3F4F6] dark:bg-white/10 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-200 ${
+                          diff >= 0 ? 'bg-emerald-500' : 'bg-amber-400'
+                        }`}
+                        style={{ width: `${ratio}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Thanh đếm ngược GPU-accelerated (scaleX) */}
               <div className="h-2 w-full rounded-full bg-[#F3F4F6] dark:bg-white/10 overflow-hidden">
                 <div
                   className={`h-full w-full rounded-full origin-left transition-transform duration-300 ease-linear will-change-transform ${
                     timeLeft <= 10 ? 'bg-rose-500' : 'bg-[#4F46E5]'
                   }`}
-                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, timeLeft / 60))})` }}
+                  style={{
+                    transform: `scaleX(${Math.max(0, Math.min(1, timeLeft / speedRunDuration))})`,
+                  }}
                 />
               </div>
 
@@ -1383,17 +1746,66 @@ export function GameCenterPage() {
           )}
 
           {speedFinished && (
-            <div className="text-center py-4 space-y-4 max-w-md mx-auto">
-              <Trophy className="w-10 h-10 mx-auto text-amber-500" />
-              <h2 className="text-xl font-bold text-[#111827] dark:text-white">
-                {speedIsRecord ? 'Kỷ lục mới!' : 'Hoàn thành lượt chơi'}
-              </h2>
-              <div className="text-3xl font-bold text-[#4F46E5] dark:text-[#818CF8]">
-                <NumberTicker value={speedScore} /> điểm
+            <div className="py-4 space-y-5 max-w-lg mx-auto">
+              <div className="text-center space-y-2">
+                <Trophy className="w-10 h-10 mx-auto text-amber-500" />
+                <h2 className="text-xl font-bold text-[#111827] dark:text-white">
+                  {speedIsRecord ? 'Kỷ lục mới!' : 'Hoàn thành lượt chơi'}
+                </h2>
+                <div className="text-3xl font-bold text-[#4F46E5] dark:text-[#818CF8]">
+                  <NumberTicker value={speedScore} /> điểm
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-[#6B7280] dark:text-[#94A3B8] tabular-nums">
+                  <span>Combo cao nhất: <strong>{speedMaxCombo}</strong></span>
+                  <span>Câu sai: <strong>{speedWrong.length}</strong></span>
+                  {speedMode === '60s' && gameHighScores.speed60s > 0 && (
+                    <span>Kỷ lục: <strong>{gameHighScores.speed60s}đ</strong></span>
+                  )}
+                </div>
               </div>
-              <p className="text-xs text-[#6B7280] dark:text-[#94A3B8]">
-                Sai {speedWrong.length} câu trong lượt này.
-              </p>
+
+              {weakTopicsSummary.length > 0 && (
+                <div className="rounded-2xl bg-[#F6F7FB] dark:bg-[#0B0F19] border border-[#E5E7EB] dark:border-white/10 p-4 space-y-2.5">
+                  <p className="text-xs font-bold text-[#111827] dark:text-white">
+                    Chủ đề nên xem lại (đã tự đưa vào Hũ nỗ lực):
+                  </p>
+                  <div className="space-y-2">
+                    {weakTopicsSummary.map((item) => (
+                      <div
+                        key={`${item.subject}:${item.name}`}
+                        className="flex items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="min-w-0 truncate">
+                          <span
+                            className="font-semibold mr-1.5"
+                            style={{ color: SUBJECTS[item.subject].color }}
+                          >
+                            {SUBJECTS[item.subject].shortName}
+                          </span>
+                          <span className="text-[#374151] dark:text-[#E2E8F0]">
+                            {item.name} (sai {item.count})
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Link
+                            to={`/knowledge?subject=${item.subject}`}
+                            className="text-[#4F46E5] dark:text-[#A5B4FC] font-semibold hover:underline"
+                          >
+                            Ôn bài
+                          </Link>
+                          <Link
+                            to="/tutor"
+                            className="text-[#0D9488] dark:text-teal-400 font-semibold hover:underline"
+                          >
+                            Hỏi gia sư
+                          </Link>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   type="button"
@@ -1403,6 +1815,36 @@ export function GameCenterPage() {
                   <RotateCcw className="w-4 h-4" />
                   <span>Chơi lại</span>
                 </button>
+                {(speedIsRecord || speedScore > 0) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openShareCard({
+                        headline:
+                          speedMode === '45s'
+                            ? 'Kỷ lục Đột phá 45 giây'
+                            : 'Thành tích Thử thách 60 giây',
+                        subtitle: `Combo cao nhất: ${speedMaxCombo} · ${
+                          speedIsRecord ? 'Phá kỷ lục cá nhân!' : 'Cố gắng bứt phá hơn nữa'
+                        }`,
+                        studentName: settings.studentName || 'Học viên Ôn Thi 10',
+                        titleLabel: derived.equippedTitleMeta.name,
+                        scoreLabel: 'Điểm đạt được',
+                        scoreValue: `${speedScore}đ`,
+                        treeLevel: derived.treeLevel.level,
+                        treeName: derived.treeLevel.name,
+                        treePoints,
+                        streakDays: streak.current,
+                        stickerEmoji: derived.equippedStickerMeta.previewValue || undefined,
+                        isDark: settings.theme === 'dark',
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-xl border border-[#C7D2FE] dark:border-indigo-500/40 bg-[#EEF2FF] dark:bg-indigo-500/15 text-[#4F46E5] dark:text-[#A5B4FC] text-sm font-semibold cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>Xuất ảnh</span>
+                  </button>
+                )}
                 {speedWrong.length > 0 && (
                   <button
                     type="button"
@@ -1410,7 +1852,7 @@ export function GameCenterPage() {
                     className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-200 text-sm font-semibold cursor-pointer"
                   >
                     <Star className="w-4 h-4" />
-                    <span>Đưa {speedWrong.length} câu vào Hũ</span>
+                    <span>Mở Hũ nỗ lực</span>
                   </button>
                 )}
               </div>
@@ -1821,47 +2263,229 @@ export function GameCenterPage() {
         </motion.section>
       )}
 
+      {activeTab === 'boss' && (
+        <motion.section
+          key="boss"
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.16, ease: 'easeOut' }}
+          className={`rounded-2xl border p-6 space-y-5 will-change-[transform,opacity] ${cardThemeClass}`}
+        >
+          {!bossRunning && !bossFinished && (
+            <div className="text-center py-6 space-y-4 max-w-lg mx-auto">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                <Swords className="w-7 h-7" />
+              </div>
+              <h2 className="text-xl font-bold text-[#111827] dark:text-white">
+                Boss cuối tuần — 10 câu tổng hợp
+              </h2>
+              <p className="text-sm text-[#4B5563] dark:text-[#94A3B8]">
+                Thử thách kết hợp cả 4 môn (Toán, Ngữ văn, Tiếng Anh, KHTN). Sai không quá 2 câu (đạt ≥ 8/10) để hạ Boss, nhận +40 điểm và mở danh hiệu <strong>Kẻ diệt Boss</strong>!
+              </p>
+              {extras.boss.bestScore > 0 && (
+                <p className="text-xs text-[#6B7280] dark:text-[#94A3B8] tabular-nums">
+                  Thành tích cao nhất: <strong>{extras.boss.bestScore}/10</strong>
+                  {derived.bossClearedThisWeek ? ' · Đã vượt tuần này' : ''}
+                </p>
+              )}
+              {derived.bossOpenNow ? (
+                <motion.button
+                  type="button"
+                  whileTap={{ scale: 0.96 }}
+                  onClick={startBossFight}
+                  className="inline-flex items-center gap-2 min-h-[46px] px-6 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold cursor-pointer"
+                >
+                  <Swords className="w-4 h-4" />
+                  <span>{derived.bossClearedThisWeek ? 'Đánh lại Boss' : 'Bắt đầu khiêu chiến'}</span>
+                </motion.button>
+              ) : (
+                <div className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 p-3.5 text-xs sm:text-sm text-amber-800 dark:text-amber-200">
+                  Boss cuối tuần mở vào <strong>Thứ 7 &amp; Chủ nhật</strong>. Bạn ôn thêm gói bẫy hoặc quay lại cuối tuần nhé!
+                </div>
+              )}
+            </div>
+          )}
+
+          {bossRunning && currentBossQ && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+                <span className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400">
+                  <Swords className="w-4 h-4" />
+                  <span>Câu {bossIdx + 1}/{bossQueue.length}</span>
+                </span>
+                <span className="text-[#4B5563] dark:text-[#94A3B8] tabular-nums">
+                  Đúng: <strong className="text-emerald-600 dark:text-emerald-400">{bossCorrectCount}</strong> · Sai:{' '}
+                  <strong className="text-rose-600 dark:text-rose-400">{bossIdx - bossCorrectCount}</strong>/2 cho phép
+                </span>
+              </div>
+              <div className="h-2 rounded-full bg-[#F3F4F6] dark:bg-white/10 overflow-hidden">
+                <div
+                  className="h-full bg-rose-500 transition-all duration-300"
+                  style={{ width: `${((bossIdx + 1) / bossQueue.length) * 100}%` }}
+                />
+              </div>
+              <div className="text-xs font-semibold" style={{ color: SUBJECTS[currentBossQ.subject].color }}>
+                {SUBJECTS[currentBossQ.subject].shortName}
+                {currentBossQ.topicName ? ` · ${currentBossQ.topicName}` : ''}
+              </div>
+              <div className="text-base sm:text-lg font-semibold text-[#111827] dark:text-white leading-relaxed">
+                <MathMarkdown content={currentBossQ.question} />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(['A', 'B', 'C', 'D'] as OptionKey[]).map((key) => {
+                  let cls =
+                    'border-[#E5E7EB] dark:border-white/10 hover:border-rose-400 bg-[#F9FAFB] dark:bg-[#0B0F19]';
+                  if (bossFeedback) {
+                    if (key === bossFeedback.correct) {
+                      cls =
+                        'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200';
+                    } else if (key === bossFeedback.chosen) {
+                      cls =
+                        'border-rose-500 bg-rose-50 dark:bg-rose-500/15 text-rose-800 dark:text-rose-200';
+                    }
+                  }
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => handleBossAnswer(key)}
+                      className={`min-h-[48px] rounded-xl border p-3.5 text-left text-sm transition-colors cursor-pointer flex items-start gap-2.5 ${cls}`}
+                    >
+                      <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
+                        {key}.
+                      </span>
+                      <span className="flex-1 min-w-0">
+                        <MathMarkdown content={currentBossQ.options[key] ?? ''} />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {bossFinished && (
+            <div className="text-center py-4 space-y-4 max-w-md mx-auto">
+              <Trophy
+                className={`w-11 h-11 mx-auto ${
+                  bossResultInfo?.cleared ? 'text-amber-500' : 'text-[#9CA3AF]'
+                }`}
+              />
+              <h2 className="text-xl font-bold text-[#111827] dark:text-white">
+                {bossResultInfo?.cleared
+                  ? bossResultInfo.firstClear
+                    ? 'Hạ gục Boss thành công! (+40đ)'
+                    : 'Tiếp tục thắng Boss! (+15đ)'
+                  : 'Suýt hạ được Boss rồi!'}
+              </h2>
+              <div className="text-3xl font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                {bossCorrectCount}/{bossQueue.length}
+              </div>
+              <p className="text-xs text-[#6B7280] dark:text-[#94A3B8]">
+                {bossResultInfo?.cleared
+                  ? 'Bạn đã giữ được kỷ luật tuyệt vời trước 10 câu tổng hợp 4 môn.'
+                  : 'Các câu sai đã được chuyển vào Hũ nỗ lực để bạn ôn lại.'}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={startBossFight}
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-rose-600 text-white text-sm font-semibold cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Đánh lại</span>
+                </button>
+                {bossResultInfo?.cleared && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openShareCard({
+                        headline: 'Chiến thắng Boss cuối tuần',
+                        subtitle: 'Vượt qua 10 câu tổng hợp cả 4 môn GDPT 2018',
+                        studentName: settings.studentName || 'Học viên Ôn Thi 10',
+                        titleLabel: 'Kẻ diệt Boss',
+                        scoreLabel: 'Kết quả Boss',
+                        scoreValue: `${bossCorrectCount}/${bossQueue.length}`,
+                        treeLevel: derived.treeLevel.level,
+                        treeName: derived.treeLevel.name,
+                        treePoints,
+                        streakDays: streak.current,
+                        highlightBadge: 'Kẻ diệt Boss',
+                        stickerEmoji: derived.equippedStickerMeta.previewValue || undefined,
+                        isDark: settings.theme === 'dark',
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 text-sm font-semibold cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>Xuất thẻ thành tích</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </motion.section>
+      )}
+
       {/* CÂY TRI THỨC & LƯỚI HUY HIỆU */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <div className="lg:col-span-5">
-          <KnowledgeTree levelInfo={treeLevel} points={treePoints} />
+          <KnowledgeTree levelInfo={treeLevel} points={treePoints} showPathLink />
         </div>
 
         <div className="lg:col-span-7 rounded-2xl bg-white dark:bg-[#131A2A] border border-[#E5E7EB] dark:border-white/10 p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-bold text-[#111827] dark:text-white flex items-center gap-2">
               <Award className="w-5 h-5 text-[#4F46E5]" />
               <span>Huy hiệu thành tích</span>
             </h2>
-            <span className="text-xs font-mono tabular-nums text-[#6B7280] dark:text-[#94A3B8]">
-              {unlockedBadges.length}/{BADGE_LIST.length} đã mở
-            </span>
+            <Link
+              to="/path"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#4F46E5] dark:text-[#A5B4FC] hover:underline whitespace-nowrap"
+            >
+              <span>
+                {derived.badgeStatuses.filter((b) => b.unlocked).length}/
+                {derived.badgeStatuses.length} · Xem tủ đồ
+              </span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            {BADGE_LIST.map((badge) => {
-              const unlocked = unlockedBadges.includes(badge.id);
+            {derived.badgeStatuses.slice(0, 8).map(({ meta, unlocked, progress, target }) => {
+              const isSecretLocked = Boolean(meta.hidden && !unlocked);
               return (
                 <div
-                  key={badge.id}
+                  key={meta.id}
                   className={`rounded-xl border p-3.5 flex items-start gap-3 ${
                     unlocked
                       ? 'bg-[#EEF2FF]/60 dark:bg-indigo-500/10 border-[#4F46E5]/30'
-                      : 'bg-[#F9FAFB] dark:bg-[#0B0F19] border-[#E5E7EB] dark:border-white/10 opacity-75'
+                      : 'bg-[#F9FAFB] dark:bg-[#0B0F19] border-[#E5E7EB] dark:border-white/10 opacity-80'
                   }`}
                 >
                   <div
                     className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-white"
-                    style={{ backgroundColor: unlocked ? badge.accentColor : '#9CA3AF' }}
+                    style={{ backgroundColor: unlocked ? meta.accentColor : '#9CA3AF' }}
                   >
                     {unlocked ? <Sparkles className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
                   </div>
-                  <div className="min-w-0 space-y-0.5">
-                    <p className="text-sm font-bold text-[#111827] dark:text-white truncate">
-                      {badge.name}
-                    </p>
+                  <div className="min-w-0 space-y-0.5 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-bold text-[#111827] dark:text-white truncate">
+                        {isSecretLocked ? '???' : meta.name}
+                      </p>
+                      {!isSecretLocked && (
+                        <span className="text-[10px] font-mono tabular-nums text-[#6B7280] dark:text-[#94A3B8] shrink-0">
+                          {progress}/{target}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-[#4B5563] dark:text-[#94A3B8] leading-snug">
-                      {unlocked ? badge.description : badge.conditionLabel}
+                      {isSecretLocked
+                        ? 'Huy hiệu ẩn — khám phá nhé!'
+                        : unlocked
+                        ? meta.description
+                        : meta.conditionLabel}
                     </p>
                   </div>
                 </div>
@@ -1872,16 +2496,18 @@ export function GameCenterPage() {
       </section>
 
       {/* Modal làm lại viên đá trong Hũ nỗ lực */}
-      <AnimatePresence>
-        {selectedStone && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setSelectedStone(null)}
-              className="fixed inset-0 bg-black/50"
-            />
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {selectedStone && (
+              <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  onClick={() => setSelectedStone(null)}
+                  className="fixed inset-0 bg-slate-950/65 backdrop-blur-md"
+                />
             <motion.div
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -1973,7 +2599,9 @@ export function GameCenterPage() {
             </motion.div>
           </div>
         )}
-      </AnimatePresence>
+      </AnimatePresence>,
+          document.body
+        )}
     </div>
   );
 }

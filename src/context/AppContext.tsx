@@ -9,18 +9,34 @@ import {
   type ReactNode,
 } from 'react';
 import { loadKnowledgeBase } from '../data';
-import { BADGE_MAP, computeTreeLevel } from '../data/gamification';
+import {
+  BADGE_MAP,
+  COSMETIC_ITEMS,
+  DerivedGamificationStats,
+  SECRET_TRAP_QUOTES,
+  STREAK_SHIELD_COST_POINTS,
+  buildDefaultExtras,
+  computeTreeLevel,
+  deriveStats,
+  getISOWeekKey,
+} from '../data/gamification';
 import {
   AIEnrichedTopicContent,
   BadgeId,
+  ChestRewardRecord,
+  CosmeticCategory,
   CustomFlashcard,
+  DailyMissionKey,
   DailyTrapState,
   EffortJarItem,
   ExamAttempt,
   GameHighScores,
+  GamificationExtras,
   KnowledgeBaseStats,
   NormalizedTopic,
   StreakState,
+  SubjectId,
+  TrapLogEntry,
   TreeLevelInfo,
   UserSettings,
   WrongNote,
@@ -31,12 +47,14 @@ import {
   computeNextStreak,
   downloadBackupFile,
   getTodayISO,
+  getYesterdayISO,
   loadAICache,
   loadCustomFlashcards,
   loadDailyTrap,
   loadEffortJar,
   loadExamHistory,
   loadGameHighScores,
+  loadGamificationExtras,
   loadMasteredFlashcardIds,
   loadMasteredIds,
   loadStreak,
@@ -51,6 +69,7 @@ import {
   saveEffortJar,
   saveExamHistory,
   saveGameHighScores,
+  saveGamificationExtras,
   saveMasteredFlashcardIds,
   saveMasteredIds,
   saveStreak,
@@ -59,6 +78,10 @@ import {
   saveUserSettings,
   saveWrongNotes,
 } from '../utils/storage';
+import { idbAddTrapLog, idbClearTrapLogs, idbLoadTrapLogs } from '../utils/idb';
+import { playSfx, setSfxEnabled } from '../utils/sfx';
+import { AchievementCardPayload } from '../utils/cardExporter';
+import { AchievementShareModal } from '../components/AchievementShareModal';
 
 export type ToastTone = 'info' | 'success' | 'error';
 
@@ -79,6 +102,15 @@ export interface PomodoroState {
 
 const FOCUS_SECONDS = 25 * 60;
 const BREAK_SECONDS = 5 * 60;
+
+function getDaysAgoISO(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 interface AppContextValue {
   topics: NormalizedTopic[];
@@ -120,22 +152,45 @@ interface AppContextValue {
   convertJarItemToStar: (id: string) => void;
   removeEffortJarItem: (id: string) => void;
 
-  /* Cây tri thức & Huy hiệu */
+  /* Cây tri thức, Huy hiệu, Lộ trình & Cosmetics */
   treePoints: number;
   treeLevel: TreeLevelInfo;
   addTreePoints: (delta: number) => void;
   unlockedBadges: BadgeId[];
   unlockBadge: (badgeId: BadgeId) => void;
+  extras: GamificationExtras;
+  derived: DerivedGamificationStats;
+  openChest: (chestId: string) => ChestRewardRecord | null;
+  buyStreakShield: () => boolean;
+  equipCosmetic: (category: CosmeticCategory, itemId: string) => void;
+  completeDailyMission: (key: DailyMissionKey) => void;
+  recordBossResult: (score: number) => { cleared: boolean; firstClear: boolean };
+  trapLogs: TrapLogEntry[];
+  addTrapLog: (entry: Omit<TrapLogEntry, 'id' | 'createdAt'>) => void;
+  clearTrapLogs: () => void;
+  flushStateNow: () => void;
 
   /* Điểm cao trò chơi & Bẫy đề hôm nay */
   gameHighScores: GameHighScores;
   updateGameHighScore: (game: keyof GameHighScores, score: number) => boolean;
+  recordSpeedRunOutcome: (params: {
+    score: number;
+    maxCombo: number;
+    isBreakthrough45: boolean;
+    hadWrong: boolean;
+  }) => { isRecord: boolean };
+  recordWordleWin: (subject: SubjectId) => void;
+  recordMatchWin: (seconds: number) => void;
   dailyTrap: DailyTrapState;
   claimDailyTrap: (topicId: string) => boolean;
+
+  /* Xuất thẻ thành tích PNG */
+  openShareCard: (payload: AchievementCardPayload) => void;
 
   settings: UserSettings;
   updateSettings: (patch: Partial<UserSettings>) => void;
   toggleTheme: () => void;
+  toggleSfx: () => void;
   hasApiKey: boolean;
 
   exportBackup: () => void;
@@ -165,36 +220,12 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-function playGentleChime() {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(523.25, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(659.25, ctx.currentTime + 0.18);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.46);
-  } catch {
-    // Bỏ qua nếu trình duyệt chưa cho phép phát âm thanh
-  }
-}
-
 export function AppProvider({ children }: { children: ReactNode }) {
   const [kb, setKb] = useState(() => loadKnowledgeBase());
   const [settings, setSettings] = useState<UserSettings>(() => loadUserSettings());
   const [masteredIds, setMasteredIds] = useState<string[]>(() => loadMasteredIds());
   const [wrongNotes, setWrongNotes] = useState<WrongNote[]>(() => loadWrongNotes());
   const [examHistory, setExamHistory] = useState<ExamAttempt[]>(() => loadExamHistory());
-  const [streak, setStreak] = useState<StreakState>(() => loadStreak());
   const [aiCache, setAiCache] = useState<Record<string, AIEnrichedTopicContent>>(() =>
     loadAICache()
   );
@@ -211,11 +242,54 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [gameHighScores, setGameHighScores] = useState<GameHighScores>(() => loadGameHighScores());
   const [dailyTrap, setDailyTrap] = useState<DailyTrapState>(() => loadDailyTrap());
 
+  // Đọc & xử lý Khiên giữ chuỗi tự động khi vừa mở app
+  const initialStreakBundle = useMemo(() => {
+    const rawStreak = loadStreak();
+    const rawExtras = loadGamificationExtras();
+    const today = getTodayISO();
+    const yesterday = getYesterdayISO();
+    const twoDaysAgo = getDaysAgoISO(2);
+
+    if (
+      rawStreak.current > 0 &&
+      rawStreak.lastStudyDate &&
+      rawStreak.lastStudyDate !== today &&
+      rawStreak.lastStudyDate !== yesterday
+    ) {
+      // Lỡ nghỉ đúng 1 ngày & có khiên giữ chuỗi -> tự động bảo vệ chuỗi
+      if (rawStreak.lastStudyDate === twoDaysAgo && rawExtras.streakShield.count > 0) {
+        const nextStreak: StreakState = { ...rawStreak, lastStudyDate: yesterday };
+        const nextExtras: GamificationExtras = {
+          ...rawExtras,
+          streakShield: {
+            ...rawExtras.streakShield,
+            count: rawExtras.streakShield.count - 1,
+            lastProtectedDate: today,
+          },
+        };
+        saveStreak(nextStreak);
+        saveGamificationExtras(nextExtras);
+        return { streak: nextStreak, extras: nextExtras, shieldUsed: true };
+      }
+      // Quá 1 ngày hoặc hết khiên -> đặt lại chuỗi hiện tại
+      const resetStreak: StreakState = { ...rawStreak, current: 0 };
+      saveStreak(resetStreak);
+      return { streak: resetStreak, extras: rawExtras, shieldUsed: false };
+    }
+
+    return { streak: rawStreak, extras: rawExtras, shieldUsed: false };
+  }, []);
+
+  const [streak, setStreak] = useState<StreakState>(initialStreakBundle.streak);
+  const [extras, setExtras] = useState<GamificationExtras>(initialStreakBundle.extras);
+  const [trapLogs, setTrapLogs] = useState<TrapLogEntry[]>([]);
+
   const [isSearchOpen, setSearchOpen] = useState(false);
   const [isAISidebarOpen, setAISidebarOpen] = useState(false);
   const [activeLessonContext, setActiveLessonContext] = useState<NormalizedTopic | null>(null);
   const [pendingAIPrompt, setPendingAIPrompt] = useState('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [sharePayload, setSharePayload] = useState<AchievementCardPayload | null>(null);
 
   const [pomodoro, setPomodoro] = useState<PomodoroState>({
     phase: 'focus',
@@ -225,6 +299,74 @@ export function AppProvider({ children }: { children: ReactNode }) {
   });
 
   const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const prevLevelRef = useRef<number>(computeTreeLevel(loadTreePoints()).level);
+  const shieldToastShownRef = useRef(false);
+
+  // Ref giữ trạng thái mới nhất để batch flush khi ẩn tab / rời trang
+  const latestFlushRef = useRef({
+    treePoints,
+    unlockedBadges,
+    gameHighScores,
+    extras,
+    streak,
+    effortJar,
+    masteredFlashcardIds,
+  });
+  latestFlushRef.current = {
+    treePoints,
+    unlockedBadges,
+    gameHighScores,
+    extras,
+    streak,
+    effortJar,
+    masteredFlashcardIds,
+  };
+
+  const dirtyRef = useRef(false);
+
+  const flushStateNow = useCallback(() => {
+    if (!dirtyRef.current) return;
+    dirtyRef.current = false;
+    const snap = latestFlushRef.current;
+    saveTreePoints(snap.treePoints);
+    saveUnlockedBadges(snap.unlockedBadges);
+    saveGameHighScores(snap.gameHighScores);
+    saveGamificationExtras(snap.extras);
+    saveStreak(snap.streak);
+    saveEffortJar(snap.effortJar);
+    saveMasteredFlashcardIds(snap.masteredFlashcardIds);
+  }, []);
+
+  // Batch flush tự động khi chuyển tab nền / đóng trang
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushStateNow();
+    };
+    const onPageHide = () => flushStateNow();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      flushStateNow();
+    };
+  }, [flushStateNow]);
+
+  // Nạp Nhật ký pha bẫy từ IndexedDB (giữ localStorage gọn)
+  useEffect(() => {
+    let active = true;
+    void idbLoadTrapLogs().then((rows) => {
+      if (active) setTrapLogs(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Đồng bộ SFX với cài đặt
+  useEffect(() => {
+    setSfxEnabled(settings.sfxEnabled !== false);
+  }, [settings.sfxEnabled]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -247,15 +389,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [dismissToast]
   );
 
+  useEffect(() => {
+    if (initialStreakBundle.shieldUsed && !shieldToastShownRef.current) {
+      shieldToastShownRef.current = true;
+      showToast('Khiên giữ chuỗi đã tự bảo vệ chuỗi học hôm qua của bạn!', 'success');
+      playSfx('shield');
+    }
+  }, [initialStreakBundle.shieldUsed, showToast]);
+
+  const openShareCard = useCallback((payload: AchievementCardPayload) => {
+    setSharePayload(payload);
+  }, []);
+
   const unlockBadge = useCallback(
     (badgeId: BadgeId) => {
       setUnlockedBadges((prev) => {
         if (prev.includes(badgeId)) return prev;
         const next = [...prev, badgeId];
+        dirtyRef.current = true;
         saveUnlockedBadges(next);
         const meta = BADGE_MAP[badgeId];
         if (meta) {
-          showToast(`Mở khóa huy hiệu mới: ${meta.name}!`, 'success');
+          playSfx('ding');
+          showToast(
+            meta.hidden
+              ? `Khám phá huy hiệu ẩn: ${meta.name}!`
+              : `Mở khóa huy hiệu: ${meta.name}!`,
+            'success'
+          );
         }
         return next;
       });
@@ -263,16 +424,63 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [showToast]
   );
 
+  const treeLevel = useMemo(() => computeTreeLevel(treePoints), [treePoints]);
+
+  // Tự mở khóa các vật phẩm theo chặng Cây tri thức
+  useEffect(() => {
+    const stageUnlockedIds = COSMETIC_ITEMS.filter(
+      (item) => item.unlockStage && treeLevel.level >= item.unlockStage
+    ).map((item) => item.id);
+
+    if (stageUnlockedIds.length > 0) {
+      setExtras((prev) => {
+        const missing = stageUnlockedIds.filter((id) => !prev.cosmetics.unlockedIds.includes(id));
+        if (missing.length === 0) return prev;
+        const next: GamificationExtras = {
+          ...prev,
+          cosmetics: {
+            ...prev.cosmetics,
+            unlockedIds: [...prev.cosmetics.unlockedIds, ...missing],
+          },
+        };
+        dirtyRef.current = true;
+        saveGamificationExtras(next);
+        return next;
+      });
+    }
+
+    if (treeLevel.level > prevLevelRef.current) {
+      prevLevelRef.current = treeLevel.level;
+      playSfx('levelup');
+      showToast(`Chúc mừng! Cây tri thức lên Cấp ${treeLevel.level} — ${treeLevel.name}!`, 'success');
+    } else {
+      prevLevelRef.current = treeLevel.level;
+    }
+  }, [treeLevel.level, treeLevel.name, showToast]);
+
+  const derived = useMemo(
+    () =>
+      deriveStats({
+        treePoints,
+        streak,
+        masteredFlashcardIds,
+        effortJar,
+        gameHighScores,
+        unlockedBadges,
+        extras,
+      }),
+    [treePoints, streak, masteredFlashcardIds, effortJar, gameHighScores, unlockedBadges, extras]
+  );
+
   const addTreePoints = useCallback((delta: number) => {
     if (!Number.isFinite(delta) || delta === 0) return;
     setTreePoints((prev) => {
       const next = Math.max(0, Math.floor(prev + delta));
+      dirtyRef.current = true;
       saveTreePoints(next);
       return next;
     });
   }, []);
-
-  const treeLevel = useMemo(() => computeTreeLevel(treePoints), [treePoints]);
 
   // Đồng bộ class dark trên thẻ html
   useEffect(() => {
@@ -304,10 +512,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (prev.secondsLeft > 1) {
           return { ...prev, secondsLeft: prev.secondsLeft - 1 };
         }
-        playGentleChime();
+        playSfx('ding');
         if (prev.phase === 'focus') {
           addTreePoints(25);
-          showToast('Hết 25 phút tập trung (+25 điểm Cây tri thức). Nghỉ 5 phút nhé!', 'success');
+          showToast('Hết 25 phút tập trung (+25 điểm). Nghỉ 5 phút nhé!', 'success');
           return {
             phase: 'break',
             secondsLeft: BREAK_SECONDS,
@@ -335,12 +543,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const recordStudyActivity = useCallback(() => {
     const hour = new Date().getHours();
+    if (hour === 0) {
+      unlockBadge('hidden_midnight');
+    }
     if (hour >= 21 || hour < 5) {
       unlockBadge('cu_dem_cham_chi');
+    }
+    if (hour >= 5 && hour < 7) {
+      unlockBadge('cu_sang_som');
     }
     setStreak((prev) => {
       const next = computeNextStreak(prev);
       if (next !== prev) {
+        dirtyRef.current = true;
         saveStreak(next);
       }
       if (next.current >= 7) {
@@ -349,6 +564,250 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return next;
     });
   }, [unlockBadge]);
+
+  const completeDailyMission = useCallback(
+    (key: DailyMissionKey) => {
+      const today = getTodayISO();
+      let awardedDaily = false;
+
+      setExtras((prev) => {
+        const sameDay = prev.dailyMix.date === today;
+        const currentKeys = sameDay ? prev.dailyMix.completedKeys : [];
+        if (currentKeys.includes(key)) return prev;
+
+        const nextKeys = [...currentKeys, key];
+        const allDone = nextKeys.length >= 3;
+        const alreadyClaimed = sameDay && prev.dailyMix.claimed;
+
+        let nextTotalDays = prev.dailyMix.totalCompletedDays;
+        let nextLastDate = prev.dailyMix.lastCompletedDate;
+        let nextClaimed = alreadyClaimed;
+
+        if (allDone && !alreadyClaimed) {
+          awardedDaily = true;
+          nextClaimed = true;
+          if (nextLastDate !== today) {
+            nextTotalDays += 1;
+            nextLastDate = today;
+          }
+        }
+
+        const next: GamificationExtras = {
+          ...prev,
+          dailyMix: {
+            date: today,
+            completedKeys: nextKeys,
+            claimed: nextClaimed,
+            totalCompletedDays: nextTotalDays,
+            lastCompletedDate: nextLastDate,
+          },
+        };
+        dirtyRef.current = true;
+        saveGamificationExtras(next);
+
+        if (nextTotalDays >= 3) {
+          window.setTimeout(() => unlockBadge('daily_mix_3_ngay'), 0);
+        }
+        return next;
+      });
+
+      if (awardedDaily) {
+        addTreePoints(20);
+        recordStudyActivity();
+        playSfx('chest');
+        showToast('Hoàn thành Daily Mix hôm nay (+20 điểm)!', 'success');
+      }
+    },
+    [addTreePoints, recordStudyActivity, showToast, unlockBadge]
+  );
+
+  const openChest = useCallback(
+    (chestId: string): ChestRewardRecord | null => {
+      let record: ChestRewardRecord | null = null;
+      const alreadyOpened = extras.openedChests.some((c) => c.chestId === chestId);
+      if (alreadyOpened) return null;
+
+      // Xoay phần thưởng ngẫu nhiên cân bằng
+      const lockedChestCosmetics = COSMETIC_ITEMS.filter(
+        (c) =>
+          (c.unlockSource === 'chest' || c.category === 'sticker' || c.category === 'cardTheme') &&
+          !extras.cosmetics.unlockedIds.includes(c.id)
+      );
+      const canGiveShield = extras.streakShield.count < extras.streakShield.maxCount;
+      const unusedTraps = SECRET_TRAP_QUOTES.filter((q) => !extras.secretTraps.includes(q));
+
+      const pool: Array<'points' | 'shield' | 'cosmetic' | 'trap'> = ['points'];
+      if (canGiveShield) pool.push('shield');
+      if (lockedChestCosmetics.length > 0) pool.push('cosmetic');
+      if (unusedTraps.length > 0) pool.push('trap');
+
+      const chosenType = pool[Math.floor(Math.random() * pool.length)];
+      let rewardLabel = '+15 điểm Cây tri thức';
+      let grantedCosmeticId: string | null = null;
+      let grantedTrap: string | null = null;
+
+      if (chosenType === 'shield') {
+        rewardLabel = '+1 Khiên giữ chuỗi';
+      } else if (chosenType === 'cosmetic' && lockedChestCosmetics.length > 0) {
+        const picked =
+          lockedChestCosmetics[Math.floor(Math.random() * lockedChestCosmetics.length)];
+        grantedCosmeticId = picked.id;
+        rewardLabel = `Mở vật phẩm: ${picked.name}`;
+      } else if (chosenType === 'trap' && unusedTraps.length > 0) {
+        grantedTrap = unusedTraps[Math.floor(Math.random() * unusedTraps.length)];
+        rewardLabel = '1 câu bẫy siêu dị mới';
+      }
+
+      record = {
+        chestId,
+        openedAt: new Date().toISOString(),
+        rewardType: chosenType,
+        rewardLabel,
+        ...(grantedCosmeticId ? { cosmeticId: grantedCosmeticId } : {}),
+        ...(grantedTrap ? { trapQuote: grantedTrap } : {}),
+      };
+
+      setExtras((prev) => {
+        const nextCosmetics = grantedCosmeticId
+          ? {
+              ...prev.cosmetics,
+              unlockedIds: Array.from(new Set([...prev.cosmetics.unlockedIds, grantedCosmeticId])),
+            }
+          : prev.cosmetics;
+        const nextShield =
+          chosenType === 'shield'
+            ? {
+                ...prev.streakShield,
+                count: Math.min(prev.streakShield.maxCount, prev.streakShield.count + 1),
+              }
+            : prev.streakShield;
+        const nextTraps = grantedTrap ? [grantedTrap, ...prev.secretTraps].slice(0, 20) : prev.secretTraps;
+
+        const next: GamificationExtras = {
+          ...prev,
+          cosmetics: nextCosmetics,
+          streakShield: nextShield,
+          secretTraps: nextTraps,
+          openedChests: [record!, ...prev.openedChests],
+        };
+        dirtyRef.current = true;
+        saveGamificationExtras(next);
+        return next;
+      });
+
+      if (chosenType === 'points') {
+        addTreePoints(15);
+      }
+
+      playSfx('chest');
+      showToast(`Mở rương nhận được: ${rewardLabel}!`, 'success');
+      return record;
+    },
+    [addTreePoints, extras, showToast]
+  );
+
+  const buyStreakShield = useCallback((): boolean => {
+    if (extras.streakShield.count >= extras.streakShield.maxCount) {
+      showToast(`Bạn đã có tối đa ${extras.streakShield.maxCount} khiên giữ chuỗi.`, 'info');
+      return false;
+    }
+    if (treePoints < STREAK_SHIELD_COST_POINTS) {
+      showToast(`Cần ${STREAK_SHIELD_COST_POINTS} điểm Cây tri thức để mua 1 khiên.`, 'error');
+      return false;
+    }
+    addTreePoints(-STREAK_SHIELD_COST_POINTS);
+    setExtras((prev) => {
+      const next: GamificationExtras = {
+        ...prev,
+        streakShield: {
+          ...prev.streakShield,
+          count: Math.min(prev.streakShield.maxCount, prev.streakShield.count + 1),
+        },
+      };
+      dirtyRef.current = true;
+      saveGamificationExtras(next);
+      return next;
+    });
+    playSfx('shield');
+    showToast('Đã kích hoạt +1 Khiên giữ chuỗi!', 'success');
+    return true;
+  }, [addTreePoints, extras.streakShield.count, extras.streakShield.maxCount, showToast, treePoints]);
+
+  const equipCosmetic = useCallback(
+    (category: CosmeticCategory, itemId: string) => {
+      if (!extras.cosmetics.unlockedIds.includes(itemId)) return;
+      setExtras((prev) => {
+        const nextCos = { ...prev.cosmetics };
+        if (category === 'title') nextCos.equippedTitle = itemId;
+        if (category === 'badgeFrame') nextCos.equippedFrame = itemId;
+        if (category === 'cardTheme') nextCos.equippedCardTheme = itemId;
+        if (category === 'sticker') nextCos.equippedSticker = itemId;
+        const next = { ...prev, cosmetics: nextCos };
+        dirtyRef.current = true;
+        saveGamificationExtras(next);
+        return next;
+      });
+      playSfx('click');
+    },
+    [extras.cosmetics.unlockedIds]
+  );
+
+  const recordBossResult = useCallback(
+    (score: number): { cleared: boolean; firstClear: boolean } => {
+      const weekKey = getISOWeekKey();
+      const cleared = score >= 8; // 10 câu, sai không quá 2 câu
+      let firstClear = false;
+
+      setExtras((prev) => {
+        const already = prev.boss.clearedWeeks.includes(weekKey);
+        const nextCleared =
+          cleared && !already ? [...prev.boss.clearedWeeks, weekKey] : prev.boss.clearedWeeks;
+        if (cleared && !already) firstClear = true;
+
+        const nextUnlocked =
+          cleared && !prev.cosmetics.unlockedIds.includes('title_boss_slayer')
+            ? [...prev.cosmetics.unlockedIds, 'title_boss_slayer']
+            : prev.cosmetics.unlockedIds;
+
+        const next: GamificationExtras = {
+          ...prev,
+          cosmetics: { ...prev.cosmetics, unlockedIds: nextUnlocked },
+          boss: {
+            clearedWeeks: nextCleared,
+            bestScore: Math.max(prev.boss.bestScore, score),
+            lastPlayedWeek: weekKey,
+          },
+        };
+        dirtyRef.current = true;
+        saveGamificationExtras(next);
+        return next;
+      });
+
+      if (cleared) {
+        addTreePoints(firstClear ? 40 : 15);
+        recordStudyActivity();
+        playSfx('levelup');
+      }
+      return { cleared, firstClear };
+    },
+    [addTreePoints, recordStudyActivity]
+  );
+
+  const addTrapLog = useCallback((entry: Omit<TrapLogEntry, 'id' | 'createdAt'>) => {
+    const full: TrapLogEntry = {
+      ...entry,
+      id: `tl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    setTrapLogs((prev) => [full, ...prev].slice(0, 150));
+    void idbAddTrapLog(full);
+  }, []);
+
+  const clearTrapLogs = useCallback(() => {
+    setTrapLogs([]);
+    void idbClearTrapLogs();
+    showToast('Đã xóa nhật ký pha bẫy.', 'info');
+  }, [showToast]);
 
   const markTopicVisited = useCallback((topicId: string) => {
     if (!topicId) return;
@@ -382,6 +841,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!exists) {
           recordStudyActivity();
           addTreePoints(10);
+          playSfx('correct');
           showToast('Đã đánh dấu thuộc bài (+10 điểm).', 'success');
         } else {
           showToast('Đã bỏ đánh dấu thuộc bài.', 'info');
@@ -408,6 +868,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           createdAt: new Date().toISOString(),
         };
         const next = [entry, ...prev].slice(0, 200);
+        dirtyRef.current = true;
         saveEffortJar(next);
         return next;
       });
@@ -431,23 +892,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return item;
         });
         if (converted) {
+          dirtyRef.current = true;
           saveEffortJar(next);
           addTreePoints(15);
           recordStudyActivity();
+          playSfx('correct');
           const starCount = next.filter((i) => i.status === 'star').length;
+          const stoneCount = next.filter((i) => i.status === 'stone').length;
           if (starCount >= 5) {
             unlockBadge('nguoi_go_loi');
+          }
+          if (starCount >= 10) {
+            unlockBadge('chuyen_gia_go_bay');
+          }
+          if (starCount >= 5 && stoneCount === 0) {
+            unlockBadge('hidden_jar_100');
+          }
+          if (extras.lostSpeedCount > 0) {
+            setExtras((prevEx) => {
+              const nextEx: GamificationExtras = {
+                ...prevEx,
+                recoveredAfterLoss: prevEx.recoveredAfterLoss + 1,
+              };
+              dirtyRef.current = true;
+              saveGamificationExtras(nextEx);
+              return nextEx;
+            });
+            unlockBadge('khong_bo_cuoc');
           }
         }
         return next;
       });
     },
-    [addTreePoints, recordStudyActivity, unlockBadge]
+    [addTreePoints, extras.lostSpeedCount, recordStudyActivity, unlockBadge]
   );
 
   const removeEffortJarItem = useCallback((id: string) => {
     setEffortJar((prev) => {
       const next = prev.filter((item) => item.id !== id);
+      dirtyRef.current = true;
       saveEffortJar(next);
       return next;
     });
@@ -471,7 +954,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         saveWrongNotes(next);
         return next;
       });
-      // Đồng thời thả vào Hũ thủy tinh nỗ lực dưới dạng viên đá xám
       addEffortJarItem({
         subject: note.subject,
         grade: note.grade,
@@ -618,10 +1100,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const next = shouldBeMastered
           ? [...prev, cardId]
           : prev.filter((id) => id !== cardId);
+        dirtyRef.current = true;
         saveMasteredFlashcardIds(next);
         if (shouldBeMastered) {
           addTreePoints(3);
           recordStudyActivity();
+          completeDailyMission('flashcard');
+          playSfx('correct');
           if (next.length >= 20) {
             unlockBadge('bac_thay_the_ghi_nho');
           }
@@ -629,7 +1114,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return next;
       });
     },
-    [addTreePoints, recordStudyActivity, unlockBadge]
+    [addTreePoints, completeDailyMission, recordStudyActivity, unlockBadge]
   );
 
   /* ===== Điểm cao trò chơi & Bẫy đề hôm nay ===== */
@@ -639,13 +1124,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setGameHighScores((prev) => {
         if (game === 'wordleWins') {
           const next = { ...prev, wordleWins: prev.wordleWins + score };
+          dirtyRef.current = true;
           saveGameHighScores(next);
           isNewRecord = true;
           return next;
         }
-        if (score > prev[game]) {
+        const prevVal = typeof prev[game] === 'number' ? (prev[game] as number) : 0;
+        if (score > prevVal) {
           isNewRecord = true;
           const next = { ...prev, [game]: score };
+          dirtyRef.current = true;
           saveGameHighScores(next);
           if (game === 'trapHunterBest' && score >= 5) {
             unlockBadge('tho_san_bay_de');
@@ -655,6 +1143,93 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return prev;
       });
       return isNewRecord;
+    },
+    [unlockBadge]
+  );
+
+  const recordSpeedRunOutcome = useCallback(
+    (params: {
+      score: number;
+      maxCombo: number;
+      isBreakthrough45: boolean;
+      hadWrong: boolean;
+    }): { isRecord: boolean } => {
+      let isRecord = false;
+      setGameHighScores((prev) => {
+        const next: GameHighScores = {
+          ...prev,
+          speed60sLast: params.isBreakthrough45 ? prev.speed60sLast : params.score,
+          speedMaxCombo: Math.max(prev.speedMaxCombo ?? 0, params.maxCombo),
+        };
+        if (params.isBreakthrough45) {
+          if (params.score > (prev.speed45sBest ?? 0)) {
+            next.speed45sBest = params.score;
+            isRecord = true;
+          }
+        } else if (params.score > prev.speed60s) {
+          next.speed60s = params.score;
+          isRecord = true;
+        }
+        dirtyRef.current = true;
+        saveGameHighScores(next);
+        return next;
+      });
+
+      if (params.maxCombo >= 10) {
+        unlockBadge('phan_xa_thep');
+      }
+      if (params.maxCombo >= 15) {
+        unlockBadge('hidden_combo_15');
+      }
+      if (params.hadWrong) {
+        setExtras((prev) => {
+          const next: GamificationExtras = { ...prev, lostSpeedCount: prev.lostSpeedCount + 1 };
+          dirtyRef.current = true;
+          saveGamificationExtras(next);
+          return next;
+        });
+      }
+      completeDailyMission('speed');
+      return { isRecord };
+    },
+    [completeDailyMission, unlockBadge]
+  );
+
+  const recordWordleWin = useCallback(
+    (subject: SubjectId) => {
+      setGameHighScores((prev) => {
+        const nextSubjects = Array.from(new Set([...(prev.wordleSubjects ?? []), subject]));
+        const next: GameHighScores = {
+          ...prev,
+          wordleWins: prev.wordleWins + 1,
+          wordleSubjects: nextSubjects,
+        };
+        dirtyRef.current = true;
+        saveGameHighScores(next);
+        if (nextSubjects.length >= 3) {
+          window.setTimeout(() => unlockBadge('tu_dien_song'), 0);
+        }
+        return next;
+      });
+      playSfx('correct');
+    },
+    [unlockBadge]
+  );
+
+  const recordMatchWin = useCallback(
+    (seconds: number) => {
+      setGameHighScores((prev) => {
+        const prevBest = prev.matchBestSec ?? 0;
+        const nextBest = prevBest === 0 ? seconds : Math.min(prevBest, seconds);
+        const next: GameHighScores = { ...prev, matchBestSec: nextBest };
+        dirtyRef.current = true;
+        saveGameHighScores(next);
+        return next;
+      });
+      if (seconds < 25) {
+        unlockBadge('tia_chop_ghep_cap');
+      }
+      playSfx('correct');
     },
     [unlockBadge]
   );
@@ -674,7 +1249,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         addTreePoints(15);
         recordStudyActivity();
         unlockBadge('tho_san_bay_de');
-        showToast('Đã né thành công Bẫy đề hôm nay (+15 điểm Cây tri thức)!', 'success');
+        playSfx('ding');
+        showToast('Đã né thành công Bẫy đề hôm nay (+15 điểm)!', 'success');
       }
       return justClaimed;
     },
@@ -692,7 +1268,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
+  const toggleSfx = useCallback(() => {
+    setSettings((prev) => {
+      const nextEnabled = prev.sfxEnabled === false;
+      setSfxEnabled(nextEnabled);
+      if (nextEnabled) playSfx('click');
+      return { ...prev, sfxEnabled: nextEnabled };
+    });
+  }, []);
+
   const exportBackup = useCallback(() => {
+    flushStateNow();
     const payload = buildBackupPayload({
       masteredIds,
       wrongNotes,
@@ -706,11 +1292,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       unlockedBadges,
       gameHighScores,
       dailyTrap,
+      gamification: extras,
       settings,
     });
     downloadBackupFile(payload);
-    showToast('Đã tải tệp sao lưu đầy đủ (không kèm khóa AI).', 'success');
+    showToast('Đã tải bản sao lưu dữ liệu (không kèm khóa AI).', 'success');
   }, [
+    flushStateNow,
     masteredIds,
     wrongNotes,
     examHistory,
@@ -723,6 +1311,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     unlockedBadges,
     gameHighScores,
     dailyTrap,
+    extras,
     settings,
     showToast,
   ]);
@@ -760,6 +1349,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       saveGameHighScores(data.gameHighScores);
       setDailyTrap(data.dailyTrap);
       saveDailyTrap(data.dailyTrap);
+      if (data.gamification) {
+        saveGamificationExtras(data.gamification);
+        setExtras(loadGamificationExtras());
+      }
       setSettings((prev) => ({
         ...prev,
         theme: data.settings.theme,
@@ -767,8 +1360,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         examGoalSchool: data.settings.examGoalSchool,
         examDate: data.settings.examDate ?? prev.examDate,
         lastStudiedTopicId: data.settings.lastStudiedTopicId ?? prev.lastStudiedTopicId,
+        sfxEnabled: data.settings.sfxEnabled ?? prev.sfxEnabled,
       }));
-      showToast('Đã khôi phục toàn bộ tiến độ học tập thành công.', 'success');
+      showToast('Đã khôi phục tiến độ học tập thành công.', 'success');
       return { ok: true };
     },
     [showToast]
@@ -776,6 +1370,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const resetProgress = useCallback(() => {
     clearAllProgressStorage();
+    void idbClearTrapLogs();
     setMasteredIds([]);
     setWrongNotes([]);
     setExamHistory([]);
@@ -786,8 +1381,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setEffortJar([]);
     setTreePoints(0);
     setUnlockedBadges([]);
-    setGameHighScores({ speed60s: 0, trapHunterBest: 0, wordleWins: 0 });
+    setGameHighScores({
+      speed60s: 0,
+      speed60sLast: 0,
+      speedMaxCombo: 0,
+      speed45sBest: 0,
+      trapHunterBest: 0,
+      wordleWins: 0,
+      wordleSubjects: [],
+      matchBestSec: 0,
+    });
     setDailyTrap({ date: '', topicId: '', claimed: false });
+    setExtras(buildDefaultExtras(getTodayISO()));
+    setTrapLogs([]);
     showToast('Đã đặt lại tiến độ học tập.', 'info');
   }, [showToast]);
 
@@ -848,13 +1454,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addTreePoints,
       unlockedBadges,
       unlockBadge,
+      extras,
+      derived,
+      openChest,
+      buyStreakShield,
+      equipCosmetic,
+      completeDailyMission,
+      recordBossResult,
+      trapLogs,
+      addTrapLog,
+      clearTrapLogs,
+      flushStateNow,
       gameHighScores,
       updateGameHighScore,
+      recordSpeedRunOutcome,
+      recordWordleWin,
+      recordMatchWin,
       dailyTrap,
       claimDailyTrap,
+      openShareCard,
       settings,
       updateSettings,
       toggleTheme,
+      toggleSfx,
       hasApiKey: settings.geminiApiKey.trim().length > 0,
       exportBackup,
       importBackup,
@@ -910,13 +1532,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addTreePoints,
       unlockedBadges,
       unlockBadge,
+      extras,
+      derived,
+      openChest,
+      buyStreakShield,
+      equipCosmetic,
+      completeDailyMission,
+      recordBossResult,
+      trapLogs,
+      addTrapLog,
+      clearTrapLogs,
+      flushStateNow,
       gameHighScores,
       updateGameHighScore,
+      recordSpeedRunOutcome,
+      recordWordleWin,
+      recordMatchWin,
       dailyTrap,
       claimDailyTrap,
+      openShareCard,
       settings,
       updateSettings,
       toggleTheme,
+      toggleSfx,
       exportBackup,
       importBackup,
       resetProgress,
@@ -936,7 +1574,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ]
   );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return (
+    <AppContext.Provider value={value}>
+      {children}
+      <AchievementShareModal
+        open={Boolean(sharePayload)}
+        payload={sharePayload}
+        onClose={() => setSharePayload(null)}
+      />
+    </AppContext.Provider>
+  );
 }
 
 export function useApp(): AppContextValue {

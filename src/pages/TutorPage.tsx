@@ -370,7 +370,7 @@ export function TutorPage() {
             Gia sư AI
           </h1>
           <p className="text-sm text-[#4B5563] dark:text-[#94A3B8]">
-            Hỏi bài 3 bước: chốt hướng giải, lời giải KaTeX từng bước và cảnh báo bẫy hay sai.
+            Hỏi bài 3 bước: hướng giải, các bước làm và lưu ý dễ sai.
           </p>
         </div>
 

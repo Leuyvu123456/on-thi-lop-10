@@ -174,6 +174,7 @@ export interface UserSettings {
   examGoalSchool: string;
   examDate?: string; // YYYY-MM-DD
   lastStudiedTopicId?: string;
+  sfxEnabled?: boolean;
 }
 
 /* ===== THẺ GHI NHỚ (FLASHCARD) ===== */
@@ -194,6 +195,8 @@ export interface EffortJarItem {
   subject: SubjectId;
   grade?: GradeLevel;
   topicId?: string;
+  topicName?: string;
+  reason?: string;
   question: string;
   options?: Record<OptionKey, string>;
   correctAnswer?: OptionKey;
@@ -203,11 +206,16 @@ export interface EffortJarItem {
   transformedAt?: string;
 }
 
-/* ===== ĐIỂM CAO TRÒ CHƠI ===== */
+/* ===== ĐIỂM CAO TRÒ CHƠI & GHOST RUN ===== */
 export interface GameHighScores {
   speed60s: number;
+  speed60sLast?: number;
+  speedMaxCombo?: number;
+  speed45sBest?: number;
   trapHunterBest: number;
   wordleWins: number;
+  wordleSubjects?: SubjectId[];
+  matchBestSec?: number;
 }
 
 /* ===== BẪY ĐỀ HÔM NAY ===== */
@@ -229,13 +237,23 @@ export interface TreeLevelInfo {
   progressPercent: number;
 }
 
-/* ===== HUY HIỆU THÀNH TÍCH ===== */
+/* ===== HUY HIỆU THÀNH TÍCH & HUY HIỆU ẨN ===== */
 export type BadgeId =
   | 'cu_dem_cham_chi'
   | 'tho_san_bay_de'
   | 'chien_than_7_ngay'
   | 'bac_thay_the_ghi_nho'
-  | 'nguoi_go_loi';
+  | 'nguoi_go_loi'
+  | 'phan_xa_thep'
+  | 'chuyen_gia_go_bay'
+  | 'tu_dien_song'
+  | 'tia_chop_ghep_cap'
+  | 'daily_mix_3_ngay'
+  | 'cu_sang_som'
+  | 'khong_bo_cuoc'
+  | 'hidden_midnight'
+  | 'hidden_combo_15'
+  | 'hidden_jar_100';
 
 export interface BadgeMeta {
   id: BadgeId;
@@ -243,6 +261,82 @@ export interface BadgeMeta {
   description: string;
   conditionLabel: string;
   accentColor: string;
+  target?: number;
+  hidden?: boolean;
+}
+
+/* ===== CÁ NHÂN HÓA (COSMETICS) ===== */
+export type CosmeticCategory = 'title' | 'badgeFrame' | 'cardTheme' | 'sticker';
+
+export interface CosmeticItem {
+  id: string;
+  category: CosmeticCategory;
+  name: string;
+  description: string;
+  previewValue: string;
+  unlockStage?: TreeStageLevel;
+  unlockSource?: 'default' | 'stage' | 'chest' | 'boss';
+}
+
+export interface CosmeticsState {
+  unlockedIds: string[];
+  equippedTitle: string;
+  equippedFrame: string;
+  equippedCardTheme: string;
+  equippedSticker: string;
+}
+
+/* ===== RƯƠNG THƯỞNG, KHIÊN CHUỖI, BOSS & DAILY MIX ===== */
+export interface ChestRewardRecord {
+  chestId: string;
+  openedAt: string;
+  rewardType: 'points' | 'shield' | 'cosmetic' | 'trap';
+  rewardLabel: string;
+  cosmeticId?: string;
+  trapQuote?: string;
+}
+
+export interface StreakShieldState {
+  count: number;
+  maxCount: number;
+  lastProtectedDate: string;
+}
+
+export interface WeekendBossState {
+  clearedWeeks: string[];
+  bestScore: number;
+  lastPlayedWeek: string;
+}
+
+export type DailyMissionKey = 'flashcard' | 'trap' | 'speed';
+
+export interface DailyMixState {
+  date: string;
+  completedKeys: DailyMissionKey[];
+  claimed: boolean;
+  totalCompletedDays: number;
+  lastCompletedDate: string;
+}
+
+export interface TrapLogEntry {
+  id: string;
+  subject: SubjectId;
+  topicName: string;
+  quote: string;
+  source: 'speed' | 'trap' | 'boss';
+  createdAt: string;
+}
+
+export interface GamificationExtras {
+  schemaVersion: number;
+  cosmetics: CosmeticsState;
+  openedChests: ChestRewardRecord[];
+  streakShield: StreakShieldState;
+  boss: WeekendBossState;
+  dailyMix: DailyMixState;
+  lostSpeedCount: number;
+  recoveredAfterLoss: number;
+  secretTraps: string[];
 }
 
 export interface AppProgressBackup {
@@ -260,6 +354,7 @@ export interface AppProgressBackup {
   unlockedBadges: BadgeId[];
   gameHighScores: GameHighScores;
   dailyTrap: DailyTrapState;
+  gamification?: GamificationExtras;
   settings: Omit<UserSettings, 'geminiApiKey'>;
 }
 

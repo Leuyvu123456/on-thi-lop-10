@@ -7,11 +7,19 @@ import {
   EffortJarItem,
   ExamAttempt,
   GameHighScores,
+  GamificationExtras,
   StreakState,
+  SubjectId,
   ThemeMode,
   UserSettings,
   WrongNote,
 } from '../types/knowledge';
+import {
+  DEFAULT_COSMETICS,
+  GAMIFICATION_SCHEMA_VERSION,
+  MAX_STREAK_SHIELDS,
+  buildDefaultExtras,
+} from '../data/gamification';
 
 export const STORAGE_KEYS = {
   THEME: 'onthi10_theme_v1',
@@ -29,12 +37,13 @@ export const STORAGE_KEYS = {
   UNLOCKED_BADGES: 'onthi10_unlocked_badges_v1',
   GAME_HIGH_SCORES: 'onthi10_game_high_scores_v1',
   DAILY_TRAP: 'onthi10_daily_trap_v1',
+  GAMIFICATION_EXTRAS: 'onthi10_gamification_v3',
   AI_EXAM_CACHE: 'onthi10_ai_exam_cache_v1',
   AI_FLASHCARD_CACHE: 'onthi10_ai_flashcard_cache_v1',
   AI_GAME_CACHE: 'onthi10_ai_game_cache_v1',
 } as const;
 
-export const BACKUP_VERSION = 2;
+export const BACKUP_VERSION = 3;
 
 const VALID_BADGE_IDS: BadgeId[] = [
   'cu_dem_cham_chi',
@@ -42,12 +51,27 @@ const VALID_BADGE_IDS: BadgeId[] = [
   'chien_than_7_ngay',
   'bac_thay_the_ghi_nho',
   'nguoi_go_loi',
+  'phan_xa_thep',
+  'chuyen_gia_go_bay',
+  'tu_dien_song',
+  'tia_chop_ghep_cap',
+  'daily_mix_3_ngay',
+  'cu_sang_som',
+  'khong_bo_cuoc',
+  'hidden_midnight',
+  'hidden_combo_15',
+  'hidden_jar_100',
 ];
 
 const DEFAULT_HIGH_SCORES: GameHighScores = {
   speed60s: 0,
+  speed60sLast: 0,
+  speedMaxCombo: 0,
+  speed45sBest: 0,
   trapHunterBest: 0,
   wordleWins: 0,
+  wordleSubjects: [],
+  matchBestSec: 0,
 };
 
 function safeReadJSON<T>(key: string, fallback: T): T {
@@ -146,6 +170,7 @@ export function loadUserSettings(): UserSettings {
     examDate: isValidISODate(saved.examDate) ? saved.examDate.trim() : getDefaultExamDate(),
     lastStudiedTopicId:
       typeof saved.lastStudiedTopicId === 'string' ? saved.lastStudiedTopicId.trim() : '',
+    sfxEnabled: typeof saved.sfxEnabled === 'boolean' ? saved.sfxEnabled : true,
   };
 }
 
@@ -157,6 +182,7 @@ export function saveUserSettings(settings: UserSettings): void {
     examGoalSchool: settings.examGoalSchool.trim(),
     examDate: isValidISODate(settings.examDate) ? settings.examDate : getDefaultExamDate(),
     lastStudiedTopicId: settings.lastStudiedTopicId?.trim() ?? '',
+    sfxEnabled: typeof settings.sfxEnabled === 'boolean' ? settings.sfxEnabled : true,
   });
 }
 
@@ -215,12 +241,6 @@ export function loadStreak(): StreakState {
       ? Math.max(0, Math.floor(data.best))
       : 0;
   const lastStudyDate = typeof data.lastStudyDate === 'string' ? data.lastStudyDate : '';
-
-  const today = getTodayISO();
-  const yesterday = getYesterdayISO();
-  if (lastStudyDate && lastStudyDate !== today && lastStudyDate !== yesterday) {
-    return { current: 0, best, lastStudyDate };
-  }
   return { current, best, lastStudyDate };
 }
 
@@ -332,10 +352,23 @@ export function loadGameHighScores(): GameHighScores {
     STORAGE_KEYS.GAME_HIGH_SCORES,
     DEFAULT_HIGH_SCORES
   );
+  const validSubjects = new Set<SubjectId>(['toan', 'van', 'english', 'khtn']);
   return {
     speed60s:
       typeof data.speed60s === 'number' && Number.isFinite(data.speed60s)
         ? Math.max(0, Math.floor(data.speed60s))
+        : 0,
+    speed60sLast:
+      typeof data.speed60sLast === 'number' && Number.isFinite(data.speed60sLast)
+        ? Math.max(0, Math.floor(data.speed60sLast))
+        : 0,
+    speedMaxCombo:
+      typeof data.speedMaxCombo === 'number' && Number.isFinite(data.speedMaxCombo)
+        ? Math.max(0, Math.floor(data.speedMaxCombo))
+        : 0,
+    speed45sBest:
+      typeof data.speed45sBest === 'number' && Number.isFinite(data.speed45sBest)
+        ? Math.max(0, Math.floor(data.speed45sBest))
         : 0,
     trapHunterBest:
       typeof data.trapHunterBest === 'number' && Number.isFinite(data.trapHunterBest)
@@ -344,6 +377,15 @@ export function loadGameHighScores(): GameHighScores {
     wordleWins:
       typeof data.wordleWins === 'number' && Number.isFinite(data.wordleWins)
         ? Math.max(0, Math.floor(data.wordleWins))
+        : 0,
+    wordleSubjects: Array.isArray(data.wordleSubjects)
+      ? Array.from(
+          new Set(data.wordleSubjects.filter((s): s is SubjectId => validSubjects.has(s as SubjectId)))
+        )
+      : [],
+    matchBestSec:
+      typeof data.matchBestSec === 'number' && Number.isFinite(data.matchBestSec)
+        ? Math.max(0, Math.floor(data.matchBestSec))
         : 0,
   };
 }
@@ -367,6 +409,107 @@ export function saveDailyTrap(state: DailyTrapState): void {
   safeWriteJSON(STORAGE_KEYS.DAILY_TRAP, state);
 }
 
+/* ===== GAMIFICATION MỞ RỘNG (SCHEMA V3) ===== */
+export function loadGamificationExtras(): GamificationExtras {
+  const today = getTodayISO();
+  const base = buildDefaultExtras(today);
+  const raw = safeReadJSON<Partial<GamificationExtras> | null>(
+    STORAGE_KEYS.GAMIFICATION_EXTRAS,
+    null
+  );
+  if (!raw || typeof raw !== 'object') return base;
+
+  const unlockedIds = Array.isArray(raw.cosmetics?.unlockedIds)
+    ? Array.from(
+        new Set([
+          ...DEFAULT_COSMETICS.unlockedIds,
+          ...raw.cosmetics.unlockedIds.filter((x): x is string => typeof x === 'string'),
+        ])
+      )
+    : [...DEFAULT_COSMETICS.unlockedIds];
+
+  const isSameDay = raw.dailyMix?.date === today;
+
+  return {
+    schemaVersion: GAMIFICATION_SCHEMA_VERSION,
+    cosmetics: {
+      unlockedIds,
+      equippedTitle:
+        typeof raw.cosmetics?.equippedTitle === 'string'
+          ? raw.cosmetics.equippedTitle
+          : DEFAULT_COSMETICS.equippedTitle,
+      equippedFrame:
+        typeof raw.cosmetics?.equippedFrame === 'string'
+          ? raw.cosmetics.equippedFrame
+          : DEFAULT_COSMETICS.equippedFrame,
+      equippedCardTheme:
+        typeof raw.cosmetics?.equippedCardTheme === 'string'
+          ? raw.cosmetics.equippedCardTheme
+          : DEFAULT_COSMETICS.equippedCardTheme,
+      equippedSticker:
+        typeof raw.cosmetics?.equippedSticker === 'string'
+          ? raw.cosmetics.equippedSticker
+          : DEFAULT_COSMETICS.equippedSticker,
+    },
+    openedChests: Array.isArray(raw.openedChests) ? raw.openedChests.slice(0, 30) : [],
+    streakShield: {
+      count:
+        typeof raw.streakShield?.count === 'number' && Number.isFinite(raw.streakShield.count)
+          ? Math.max(0, Math.min(MAX_STREAK_SHIELDS, Math.floor(raw.streakShield.count)))
+          : 0,
+      maxCount: MAX_STREAK_SHIELDS,
+      lastProtectedDate:
+        typeof raw.streakShield?.lastProtectedDate === 'string'
+          ? raw.streakShield.lastProtectedDate
+          : '',
+    },
+    boss: {
+      clearedWeeks: Array.isArray(raw.boss?.clearedWeeks)
+        ? Array.from(new Set(raw.boss.clearedWeeks.filter((w): w is string => typeof w === 'string'))).slice(-52)
+        : [],
+      bestScore:
+        typeof raw.boss?.bestScore === 'number' && Number.isFinite(raw.boss.bestScore)
+          ? Math.max(0, Math.min(10, Math.floor(raw.boss.bestScore)))
+          : 0,
+      lastPlayedWeek:
+        typeof raw.boss?.lastPlayedWeek === 'string' ? raw.boss.lastPlayedWeek : '',
+    },
+    dailyMix: {
+      date: today,
+      completedKeys:
+        isSameDay && Array.isArray(raw.dailyMix?.completedKeys)
+          ? Array.from(new Set(raw.dailyMix.completedKeys))
+          : [],
+      claimed: isSameDay ? Boolean(raw.dailyMix?.claimed) : false,
+      totalCompletedDays:
+        typeof raw.dailyMix?.totalCompletedDays === 'number' &&
+        Number.isFinite(raw.dailyMix.totalCompletedDays)
+          ? Math.max(0, Math.floor(raw.dailyMix.totalCompletedDays))
+          : 0,
+      lastCompletedDate:
+        typeof raw.dailyMix?.lastCompletedDate === 'string' ? raw.dailyMix.lastCompletedDate : '',
+    },
+    lostSpeedCount:
+      typeof raw.lostSpeedCount === 'number' && Number.isFinite(raw.lostSpeedCount)
+        ? Math.max(0, Math.floor(raw.lostSpeedCount))
+        : 0,
+    recoveredAfterLoss:
+      typeof raw.recoveredAfterLoss === 'number' && Number.isFinite(raw.recoveredAfterLoss)
+        ? Math.max(0, Math.floor(raw.recoveredAfterLoss))
+        : 0,
+    secretTraps: Array.isArray(raw.secretTraps)
+      ? raw.secretTraps.filter((t): t is string => typeof t === 'string').slice(0, 20)
+      : [],
+  };
+}
+
+export function saveGamificationExtras(extras: GamificationExtras): void {
+  safeWriteJSON(STORAGE_KEYS.GAMIFICATION_EXTRAS, {
+    ...extras,
+    schemaVersion: GAMIFICATION_SCHEMA_VERSION,
+  });
+}
+
 /* ===== SAO LƯU & KHÔI PHỤC JSON ===== */
 export function buildBackupPayload(params: {
   masteredIds: string[];
@@ -381,6 +524,7 @@ export function buildBackupPayload(params: {
   unlockedBadges: BadgeId[];
   gameHighScores: GameHighScores;
   dailyTrap: DailyTrapState;
+  gamification?: GamificationExtras;
   settings: UserSettings;
 }): AppProgressBackup {
   return {
@@ -398,6 +542,7 @@ export function buildBackupPayload(params: {
     unlockedBadges: params.unlockedBadges,
     gameHighScores: params.gameHighScores,
     dailyTrap: params.dailyTrap,
+    gamification: params.gamification,
     settings: {
       theme: params.settings.theme,
       studentName: params.settings.studentName,
@@ -406,6 +551,7 @@ export function buildBackupPayload(params: {
         ? params.settings.examDate
         : getDefaultExamDate(),
       lastStudiedTopicId: params.settings.lastStudiedTopicId ?? '',
+      sfxEnabled: typeof params.settings.sfxEnabled === 'boolean' ? params.settings.sfxEnabled : true,
     },
   };
 }
@@ -532,6 +678,18 @@ export function parseAndValidateBackup(rawText: string):
           typeof obj.gameHighScores?.speed60s === 'number'
             ? Math.max(0, Math.floor(obj.gameHighScores.speed60s))
             : 0,
+        speed60sLast:
+          typeof obj.gameHighScores?.speed60sLast === 'number'
+            ? Math.max(0, Math.floor(obj.gameHighScores.speed60sLast))
+            : 0,
+        speedMaxCombo:
+          typeof obj.gameHighScores?.speedMaxCombo === 'number'
+            ? Math.max(0, Math.floor(obj.gameHighScores.speedMaxCombo))
+            : 0,
+        speed45sBest:
+          typeof obj.gameHighScores?.speed45sBest === 'number'
+            ? Math.max(0, Math.floor(obj.gameHighScores.speed45sBest))
+            : 0,
         trapHunterBest:
           typeof obj.gameHighScores?.trapHunterBest === 'number'
             ? Math.max(0, Math.floor(obj.gameHighScores.trapHunterBest))
@@ -540,12 +698,20 @@ export function parseAndValidateBackup(rawText: string):
           typeof obj.gameHighScores?.wordleWins === 'number'
             ? Math.max(0, Math.floor(obj.gameHighScores.wordleWins))
             : 0,
+        wordleSubjects: Array.isArray(obj.gameHighScores?.wordleSubjects)
+          ? obj.gameHighScores.wordleSubjects
+          : [],
+        matchBestSec:
+          typeof obj.gameHighScores?.matchBestSec === 'number'
+            ? Math.max(0, Math.floor(obj.gameHighScores.matchBestSec))
+            : 0,
       },
       dailyTrap: {
         date: typeof obj.dailyTrap?.date === 'string' ? obj.dailyTrap.date : '',
         topicId: typeof obj.dailyTrap?.topicId === 'string' ? obj.dailyTrap.topicId : '',
         claimed: Boolean(obj.dailyTrap?.claimed),
       },
+      gamification: obj.gamification,
       settings: {
         theme: validTheme,
         studentName:
@@ -561,6 +727,8 @@ export function parseAndValidateBackup(rawText: string):
           typeof obj.settings?.lastStudiedTopicId === 'string'
             ? obj.settings.lastStudiedTopicId.trim()
             : '',
+        sfxEnabled:
+          typeof obj.settings?.sfxEnabled === 'boolean' ? obj.settings.sfxEnabled : true,
       },
     },
   };
@@ -645,6 +813,7 @@ export function clearAllProgressStorage(): void {
     localStorage.removeItem(STORAGE_KEYS.UNLOCKED_BADGES);
     localStorage.removeItem(STORAGE_KEYS.GAME_HIGH_SCORES);
     localStorage.removeItem(STORAGE_KEYS.DAILY_TRAP);
+    localStorage.removeItem(STORAGE_KEYS.GAMIFICATION_EXTRAS);
     localStorage.removeItem(STORAGE_KEYS.AI_EXAM_CACHE);
     localStorage.removeItem(STORAGE_KEYS.AI_FLASHCARD_CACHE);
     localStorage.removeItem(STORAGE_KEYS.AI_GAME_CACHE);

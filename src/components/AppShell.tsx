@@ -8,11 +8,13 @@ import {
   Gamepad2,
   Layers,
   LayoutGrid,
+  Map,
   Menu,
   MessageSquareText,
   Moon,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   Sun,
   X,
@@ -29,6 +31,7 @@ const NAV_ITEMS = [
   { to: '/knowledge', label: 'Ôn kiến thức', mobileLabel: 'Kiến thức', icon: BookOpen, end: false },
   { to: '/flashcards', label: 'Thẻ ghi nhớ', mobileLabel: 'Thẻ nhớ', icon: Layers, end: false },
   { to: '/games', label: 'Vừa học vừa chơi', mobileLabel: 'Chơi học', icon: Gamepad2, end: false },
+  { to: '/path', label: 'Lộ trình & Huy hiệu', mobileLabel: 'Lộ trình', icon: Map, end: false },
   { to: '/practice', label: 'Luyện đề', mobileLabel: 'Luyện đề', icon: ClipboardCheck, end: false },
   { to: '/tutor', label: 'Gia sư AI', mobileLabel: 'Gia sư', icon: MessageSquareText, end: false },
   { to: '/settings', label: 'Tiến độ & Cài đặt', mobileLabel: 'Cài đặt', icon: Settings, end: false },
@@ -52,15 +55,20 @@ export function AppShell({ children }: { children: ReactNode }) {
     wrongNotes,
     effortJar,
     treePoints,
+    extras,
+    derived,
+    flushStateNow,
   } = useApp();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
   const stoneCount = effortJar.filter((item) => item.status === 'stone').length;
+  const readyChestCount = derived.readyChestIds.length + (derived.dailyMixChestReady ? 1 : 0);
 
-  // Cuộn mượt về đầu trang khi đổi route để chuyển tab gọn gàng trên điện thoại
+  // Cuộn về đầu trang & batch flush state khi đổi route
   useEffect(() => {
+    flushStateNow();
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [location.pathname]);
+  }, [location.pathname, flushStateNow]);
 
   return (
     <div className="min-h-screen overflow-x-hidden bg-[#F6F7FB] text-[#111827] dark:bg-[#0B0F19] dark:text-[#F1F5F9] transition-colors duration-200 flex">
@@ -95,6 +103,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                   {stoneCount}
                 </span>
               )}
+              {to === '/path' && readyChestCount > 0 && (
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" aria-label="Có rương thưởng" />
+              )}
               {to === '/settings' && wrongNotes.length > 0 && (
                 <span className="font-mono tabular-nums text-xs opacity-80">
                   {wrongNotes.length}
@@ -120,6 +131,17 @@ export function AppShell({ children }: { children: ReactNode }) {
               {treePoints} điểm
             </span>
           </div>
+          {extras.streakShield.count > 0 && (
+            <div className="flex items-center justify-between text-xs text-sky-600 dark:text-sky-400">
+              <span className="inline-flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Khiên giữ chuỗi</span>
+              </span>
+              <span className="font-mono tabular-nums font-semibold">
+                {extras.streakShield.count}/{extras.streakShield.maxCount}
+              </span>
+            </div>
+          )}
           {settings.examGoalSchool && (
             <p className="pt-1 text-xs text-[#6B7280] dark:text-[#94A3B8] truncate">
               Mục tiêu: {settings.examGoalSchool}
@@ -202,6 +224,9 @@ export function AppShell({ children }: { children: ReactNode }) {
                       <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300">
                         {stoneCount}
                       </span>
+                    )}
+                    {to === '/path' && readyChestCount > 0 && (
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-500 shrink-0" />
                     )}
                     {to === '/settings' && wrongNotes.length > 0 && (
                       <span className="font-mono tabular-nums text-xs opacity-80">

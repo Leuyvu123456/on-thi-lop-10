@@ -6,6 +6,7 @@ import {
   ArrowRight,
   BookOpen,
   CalendarClock,
+  CheckCircle2,
   ClipboardCheck,
   Flame,
   Gamepad2,
@@ -14,10 +15,11 @@ import {
   NotebookPen,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { SUBJECT_LIST, SUBJECTS, getExamFocusTopics, getTopicById } from '../data';
-import { DAILY_TRAP_CHEERS } from '../data/gamification';
+import { DAILY_MIX_MISSIONS, DAILY_TRAP_CHEERS } from '../data/gamification';
 import { useApp } from '../context/AppContext';
 import { getDefaultExamDate, getTodayISO } from '../utils/storage';
 import { KnowledgeTree } from '../components/KnowledgeTree';
@@ -84,11 +86,7 @@ function computeExamCountdown(examDateISO: string) {
     year: 'numeric',
   });
 
-  const CYCLE_DAYS = 270;
-  const elapsedRatio =
-    daysLeft <= 0 ? 1 : Math.max(0.04, Math.min(1, 1 - daysLeft / CYCLE_DAYS));
-
-  return { daysLeft, labelDate, elapsedRatio };
+  return { daysLeft, labelDate };
 }
 
 function hashString(input: string): number {
@@ -113,6 +111,8 @@ export function DashboardPage() {
     dailyTrap,
     claimDailyTrap,
     effortJar,
+    extras,
+    derived,
   } = useApp();
 
   const totalCount = stats.total || 1;
@@ -127,7 +127,7 @@ export function DashboardPage() {
   const strokeWidth = 8;
   const radius = (ringSize - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference * (1 - countdown.elapsedRatio);
+  const dashOffset = circumference * (1 - overallPercent / 100);
 
   const resumeTopic = useMemo(() => {
     const visited = getTopicById(topics, settings.lastStudiedTopicId);
@@ -199,22 +199,69 @@ export function DashboardPage() {
     settings.lastStudiedTopicId && resumeTopic?.id === settings.lastStudiedTopicId
   );
 
+  const studentInitial = (settings.studentName?.trim()?.[0] || 'H').toUpperCase();
+  const completedMixToday = useMemo(
+    () =>
+      new Set(
+        extras.dailyMix.date === todayISO ? extras.dailyMix.completedKeys : []
+      ),
+    [extras.dailyMix.date, extras.dailyMix.completedKeys, todayISO]
+  );
+
   return (
     <div className="space-y-4 sm:space-y-5">
-      {/* Lời chào gọn & thoáng */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-1.5">
-        <div>
-          <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-[#111827] dark:text-white leading-tight">
-            Chào bạn{greetingName}
-          </h1>
-          <p className="mt-0.5 text-sm text-[#4B5563] dark:text-[#94A3B8]">
-            {settings.examGoalSchool
-              ? `Mục tiêu năm nay: ${settings.examGoalSchool}. Giữ nhịp đều đặn mỗi ngày.`
-              : 'Mỗi ngày nắm chắc một chuyên đề từ lớp 6 đến lớp 9 để tự tin vào lớp 10.'}
-          </p>
+      {/* Lời chào gọn & thoáng + Avatar cá nhân hóa */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex items-center gap-3 min-w-0">
+          <Link
+            to="/path"
+            aria-label="Mở Lộ trình & Huy hiệu"
+            className="relative shrink-0"
+          >
+            <div
+              className={`w-11 h-11 rounded-2xl bg-gradient-to-br from-[#4F46E5] to-[#06B6D4] text-white font-bold text-lg flex items-center justify-center ${derived.equippedFrameMeta.previewValue}`}
+            >
+              {studentInitial}
+            </div>
+            {derived.equippedStickerMeta.previewValue && (
+              <span
+                className="absolute -top-1.5 -right-1.5 text-sm leading-none drop-shadow-sm"
+                aria-hidden="true"
+              >
+                {derived.equippedStickerMeta.previewValue}
+              </span>
+            )}
+          </Link>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <h1 className="text-2xl sm:text-[28px] font-bold tracking-tight text-[#111827] dark:text-white leading-tight truncate">
+                Chào bạn{greetingName}
+              </h1>
+              <Link
+                to="/path"
+                className="text-[11px] font-semibold text-[#4F46E5] dark:text-[#A5B4FC] hover:underline whitespace-nowrap"
+              >
+                {derived.equippedTitleMeta.name}
+              </Link>
+            </div>
+            <p className="mt-0.5 text-sm text-[#4B5563] dark:text-[#94A3B8] truncate">
+              {settings.examGoalSchool
+                ? `Mục tiêu năm nay: ${settings.examGoalSchool}. Giữ nhịp đều đặn mỗi ngày.`
+                : 'Mỗi ngày nắm chắc một chuyên đề để tự tin vào lớp 10.'}
+            </p>
+          </div>
         </div>
-        <div className="text-xs text-[#6B7280] dark:text-[#94A3B8] tabular-nums">
-          GDPT 2018 · {stats.total} chuyên đề
+        <div className="flex items-center gap-3 text-xs text-[#6B7280] dark:text-[#94A3B8] tabular-nums shrink-0">
+          {extras.streakShield.count > 0 && (
+            <Link
+              to="/path"
+              className="inline-flex items-center gap-1 font-semibold text-sky-600 dark:text-sky-400 hover:underline whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{extras.streakShield.count} khiên</span>
+            </Link>
+          )}
+          <span>GDPT 2018 · {stats.total} chuyên đề</span>
         </div>
       </div>
 
@@ -258,7 +305,7 @@ export function DashboardPage() {
             <div className="h-2 w-full rounded-full bg-[#EEF2FF] dark:bg-white/10 overflow-hidden">
               <div
                 className="h-full w-full origin-left rounded-full bg-[#4F46E5] dark:bg-[#6366F1] transition-transform duration-500 ease-out will-change-transform"
-                style={{ transform: `scaleX(${Math.max(0.01, overallPercent / 100)})` }}
+                style={{ transform: `scaleX(${overallPercent / 100})` }}
               />
             </div>
           </div>
@@ -322,17 +369,19 @@ export function DashboardPage() {
                 strokeWidth={strokeWidth}
                 className="stroke-[#EEF2FF] dark:stroke-white/10"
               />
-              <circle
-                cx={ringSize / 2}
-                cy={ringSize / 2}
-                r={radius}
-                fill="none"
-                strokeWidth={strokeWidth}
-                strokeLinecap="round"
-                strokeDasharray={circumference}
-                strokeDashoffset={dashOffset}
-                className="stroke-[#4F46E5] dark:stroke-[#818CF8]"
-              />
+              {overallPercent > 0 && (
+                <circle
+                  cx={ringSize / 2}
+                  cy={ringSize / 2}
+                  r={radius}
+                  fill="none"
+                  strokeWidth={strokeWidth}
+                  strokeLinecap="round"
+                  strokeDasharray={circumference}
+                  strokeDashoffset={dashOffset}
+                  className="stroke-[#4F46E5] dark:stroke-[#818CF8]"
+                />
+              )}
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
               <span className="font-mono tabular-nums text-sm font-bold text-[#111827] dark:text-white">
@@ -437,7 +486,7 @@ export function DashboardPage() {
 
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-300">
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>Chạm để lật thẻ 3D</span>
+                  <span>Chạm để mở</span>
                 </div>
               </div>
 
@@ -494,7 +543,7 @@ export function DashboardPage() {
 
         {/* Cây tri thức & 3 lối tắt chính */}
         <div className="lg:col-span-6 flex flex-col gap-3">
-          <KnowledgeTree levelInfo={treeLevel} points={treePoints} />
+          <KnowledgeTree levelInfo={treeLevel} points={treePoints} showPathLink />
 
           <div className="grid grid-cols-3 gap-2.5 sm:gap-3 flex-1">
             <motion.div whileTap={{ scale: 0.97 }} className="h-full">
@@ -510,7 +559,7 @@ export function DashboardPage() {
                     Flashcard
                   </p>
                   <p className="hidden sm:block text-[11px] text-[#6B7280] dark:text-[#94A3B8] truncate">
-                    Lý thuyết 3D
+                    Thẻ lật nhanh
                   </p>
                 </div>
               </Link>
@@ -554,6 +603,59 @@ export function DashboardPage() {
               </Link>
             </motion.div>
           </div>
+        </div>
+      </section>
+
+      {/* Daily Mix 3 phút */}
+      <section className="rounded-2xl bg-white dark:bg-[#131A2A] border border-[#E5E7EB] dark:border-white/10 p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[#4F46E5] dark:text-[#818CF8]" />
+            <h2 className="text-sm sm:text-base font-bold text-[#111827] dark:text-white">
+              Daily Mix hôm nay ({completedMixToday.size}/3)
+            </h2>
+            <span className="text-xs text-[#6B7280] dark:text-[#94A3B8]">
+              Hoàn thành nhận +20 điểm &amp; giữ chuỗi
+            </span>
+          </div>
+          {derived.dailyMixChestReady && (
+            <Link
+              to="/path"
+              className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline whitespace-nowrap"
+            >
+              Mở rương 3 ngày →
+            </Link>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {DAILY_MIX_MISSIONS.map((mission) => {
+            const done = completedMixToday.has(mission.key);
+            return (
+              <Link
+                key={mission.key}
+                to={mission.route}
+                className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors ${
+                  done
+                    ? 'bg-emerald-50/70 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200'
+                    : 'bg-[#F9FAFB] dark:bg-[#0B0F19] border-[#E5E7EB] dark:border-white/10 hover:border-[#4F46E5]/50 text-[#111827] dark:text-white'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0 text-xs sm:text-sm font-medium">
+                  <CheckCircle2
+                    className={`w-4 h-4 shrink-0 ${
+                      done ? 'text-emerald-500' : 'text-[#9CA3AF]'
+                    }`}
+                  />
+                  <span className="truncate">{mission.title}</span>
+                </span>
+                {!done && (
+                  <span className="text-[11px] font-semibold text-[#4F46E5] dark:text-[#A5B4FC] shrink-0">
+                    {mission.actionLabel}
+                  </span>
+                )}
+              </Link>
+            );
+          })}
         </div>
       </section>
 
@@ -609,7 +711,7 @@ export function DashboardPage() {
                       <div
                         className="h-full w-full origin-left rounded-full transition-transform duration-500 ease-out will-change-transform"
                         style={{
-                          transform: `scaleX(${Math.max(0.015, percent / 100)})`,
+                          transform: `scaleX(${percent / 100})`,
                           backgroundColor: meta.color,
                         }}
                       />

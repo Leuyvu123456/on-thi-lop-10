@@ -8,6 +8,7 @@ import { LessonDetailPage } from './pages/LessonDetailPage';
 import { FlashcardPage } from './pages/FlashcardPage';
 import { GameCenterPage } from './pages/GameCenterPage';
 import { PracticePage } from './pages/PracticePage';
+import { PathPage } from './pages/PathPage';
 import { TutorPage } from './pages/TutorPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -23,6 +24,7 @@ export default function App() {
               <Route path="/bai/:topicId" element={<LessonDetailPage />} />
               <Route path="/flashcards" element={<FlashcardPage />} />
               <Route path="/games" element={<GameCenterPage />} />
+              <Route path="/path" element={<PathPage />} />
               <Route path="/practice" element={<PracticePage />} />
               <Route path="/tutor" element={<TutorPage />} />
               <Route path="/settings" element={<SettingsPage />} />
