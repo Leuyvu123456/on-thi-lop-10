@@ -255,6 +255,21 @@ export function LegendPowerEBox() {
   );
 }
 
+export function LegendMixedFraction() {
+  return (
+    <svg viewBox="0 0 24 12" className="w-[21px] h-[10px] pointer-events-none" aria-hidden="true">
+      {/* whole hollow dashed square */}
+      <rect x="1" y="3.2" width="5.8" height="5.6" fill="none" stroke="currentColor" strokeWidth="0.95" strokeDasharray="1.5 0.9" />
+      {/* numerator hollow dashed square */}
+      <rect x="11.2" y="0.9" width="5.2" height="3.9" fill="none" stroke="currentColor" strokeWidth="0.9" strokeDasharray="1.4 0.9" />
+      {/* fraction bar */}
+      <line x1="9.2" y1="6" x2="18.4" y2="6" stroke="currentColor" strokeWidth="1.05" />
+      {/* denominator hollow dashed square */}
+      <rect x="11.2" y="7.2" width="5.2" height="3.9" fill="none" stroke="currentColor" strokeWidth="0.9" strokeDasharray="1.4 0.9" />
+    </svg>
+  );
+}
+
 export function KeyShiftIntegralDeriv() {
   return (
     <span className="inline-flex items-center font-serif leading-none pointer-events-none">

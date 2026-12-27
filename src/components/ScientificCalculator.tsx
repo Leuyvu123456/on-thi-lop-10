@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Calculator, Minus, X } from 'lucide-react';
 import {
@@ -44,6 +44,7 @@ import {
   LegendAngle,
   LegendApprox,
   LegendCubeRootBox,
+  LegendMixedFraction,
   LegendNthRootBox,
   LegendPower10Box,
   LegendPowerEBox,
@@ -59,7 +60,7 @@ import {
   astToExpression,
   cloneAst,
   deleteAtCursor,
-  hasIntegralNode,
+  hasSpecialEvalNode,
   insertBasePowerBoxAtCursor,
   insertContainerAtCursor,
   insertFractionAtCursor,
@@ -67,7 +68,7 @@ import {
   insertTokenAtCursor,
   isAstEmpty,
   moveCursor,
-  resolveIntegralsInExpr,
+  resolveSpecialNodesInExpr,
   stringToNodes,
   toExactRadicalString,
 } from '../utils/mathAst';
@@ -284,9 +285,12 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
   const [justEvaluated, setJustEvaluated] = useState(false);
   const [toastLine, setToastLine] = useState<string | null>(null);
   const [lcdArrows, setLcdArrows] = useState({ up: false, down: false, left: false, right: false });
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const lcdViewportRef = useRef<HTMLDivElement | null>(null);
+  const exprInnerRef = useRef<HTMLDivElement | null>(null);
   const cursorRef = useRef<HTMLSpanElement | null>(null);
+  const manualPanRef = useRef(false);
 
   // Mode 3: Base-N
   const [baseMode, setBaseMode] = useState<BaseMode>('DEC');
@@ -700,43 +704,81 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     [ast, cursor, justEvaluated]
   );
 
-  // Smooth auto-scroll & overflow indicator tracking for LCD viewport
-  useEffect(() => {
+  // Synchronous vertical & horizontal auto-pan via useLayoutEffect (scaled accurately)
+  useLayoutEffect(() => {
     const vp = lcdViewportRef.current;
-    if (!vp || (mode !== 'CALC' && mode !== 'COMPLEX')) {
+    const inner = exprInnerRef.current;
+    if (!vp || !inner || (mode !== 'CALC' && mode !== 'COMPLEX')) {
       setLcdArrows({ up: false, down: false, left: false, right: false });
       return;
     }
 
-    const updateScrollAndArrows = () => {
+    if (ast.length === 0) {
+      if (pan.x !== 0 || pan.y !== 0) setPan({ x: 0, y: 0 });
+      setLcdArrows({ up: false, down: false, left: false, right: false });
+      return;
+    }
+
+    const safeScale = scale || 1;
+    const vpRect = vp.getBoundingClientRect();
+    const innerRect = inner.getBoundingClientRect();
+    const vpW = vpRect.width / safeScale;
+    const vpH = vpRect.height / safeScale;
+    const innerW = innerRect.width / safeScale;
+    const innerH = innerRect.height / safeScale;
+
+    const minPanX = Math.min(0, vpW - innerW - 8);
+    const minPanY = Math.min(0, vpH - innerH - 4);
+
+    let nextX = Math.min(0, Math.max(minPanX, pan.x));
+    let nextY = Math.min(0, Math.max(minPanY, pan.y));
+
+    if (!manualPanRef.current) {
       const cur = cursorRef.current;
       if (cur) {
-        const vpRect = vp.getBoundingClientRect();
         const curRect = cur.getBoundingClientRect();
-        const padX = 12;
-        const padY = 6;
-        if (curRect.right > vpRect.right - padX) {
-          vp.scrollLeft += curRect.right - (vpRect.right - padX);
-        } else if (curRect.left < vpRect.left + padX) {
-          vp.scrollLeft -= vpRect.left + padX - curRect.left;
-        }
-        if (curRect.bottom > vpRect.bottom - padY) {
-          vp.scrollTop += curRect.bottom - (vpRect.bottom - padY);
-        } else if (curRect.top < vpRect.top + padY) {
-          vp.scrollTop -= vpRect.top + padY - curRect.top;
-        }
-      }
-      setLcdArrows({
-        up: vp.scrollTop > 1,
-        down: vp.scrollTop + vp.clientHeight < vp.scrollHeight - 1,
-        left: vp.scrollLeft > 1,
-        right: vp.scrollLeft + vp.clientWidth < vp.scrollWidth - 1,
-      });
-    };
+        const padX = 8 * safeScale;
+        const padY = 8 * safeScale;
 
-    const raf = window.requestAnimationFrame(updateScrollAndArrows);
-    return () => window.cancelAnimationFrame(raf);
-  }, [ast, cursor, justEvaluated, errorText, mode]);
+        if (curRect.right > vpRect.right - padX) {
+          nextX -= (curRect.right - (vpRect.right - padX)) / safeScale;
+        } else if (curRect.left < vpRect.left + padX) {
+          nextX += (vpRect.left + padX - curRect.left) / safeScale;
+        }
+
+        if (curRect.top < vpRect.top + padY) {
+          // Cursor above top edge -> pull expression DOWN (increase panY)
+          nextY += (vpRect.top + padY - curRect.top) / safeScale;
+        } else if (curRect.bottom > vpRect.bottom - padY) {
+          // Cursor below bottom edge -> pull expression UP (decrease panY)
+          nextY -= (curRect.bottom - (vpRect.bottom - padY)) / safeScale;
+        }
+
+        nextX = Math.min(0, Math.max(minPanX, nextX));
+        nextY = Math.min(0, Math.max(minPanY, nextY));
+      }
+    }
+    manualPanRef.current = false;
+
+    if (Math.abs(nextX - pan.x) > 0.5 || Math.abs(nextY - pan.y) > 0.5) {
+      setPan({ x: Math.round(nextX), y: Math.round(nextY) });
+    }
+
+    const nextArrows = {
+      up: nextY < -1,
+      down: nextY > minPanY + 1,
+      left: nextX < -1,
+      right: nextX > minPanX + 1,
+    };
+    setLcdArrows((prev) =>
+      prev.up === nextArrows.up &&
+      prev.down === nextArrows.down &&
+      prev.left === nextArrows.left &&
+      prev.right === nextArrows.right
+        ? prev
+        : nextArrows
+    );
+  }, [ast, cursor, justEvaluated, errorText, mode, pan.x, pan.y, scale]);
 
   // Append token to active input buffer depending on current LCD mode
   const insertText = useCallback(
@@ -1045,12 +1087,15 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       setErrorText(null);
       if (mode !== 'CALC' && mode !== 'COMPLEX') {
         const fallbackMap: Record<ContainerKind, string> = {
+          mixedFraction: '',
           sqrt: 'sqrt(',
           cbrt: 'cbrt(',
           nthRoot: '^(1/',
           power: '^',
           log: 'log(',
           integral: '',
+          sum: '',
+          prod: '',
           abs: 'abs(',
         };
         if (fallbackMap[kind]) insertText(fallbackMap[kind], true);
@@ -1419,11 +1464,24 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     let source = astToExpression(ast).trim();
     if (!source) return;
 
-    if (hasIntegralNode(ast)) {
-      const resolved = resolveIntegralsInExpr(source, (fnExpr, a, b) => {
-        const ir = computeIntegral(fnExpr, a, b, angleUnit);
-        return ir.ok && ir.value !== undefined ? ir.value : null;
-      });
+    if (hasSpecialEvalNode(ast)) {
+      const resolved = resolveSpecialNodesInExpr(
+        source,
+        (fnExpr, a, b) => {
+          const ir = computeIntegral(fnExpr, a, b, angleUnit);
+          return ir.ok && ir.value !== undefined ? ir.value : null;
+        },
+        (fnExpr, xVal) => {
+          const er = evaluateExpression(fnExpr, {
+            angleUnit,
+            ans,
+            preAns,
+            memory,
+            vars: { ...vars, x: xVal },
+          });
+          return er.ok && er.value !== undefined ? er.value : null;
+        }
+      );
       if (resolved === null) {
         setErrorText('Math ERROR');
         return;
@@ -1922,12 +1980,32 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
         return;
       }
 
-      // First try moving vertically inside multi-level AST nodes (fraction / integral / nthRoot / log)
+      // First try moving vertically inside multi-level AST nodes (fraction / mixed / integral / sum / prod / nthRoot / log)
       const vertCur = moveCursor(ast, cursor, dir);
       if (vertCur) {
         setJustEvaluated(false);
         setCursor(vertCur);
         return;
+      }
+
+      // Manual vertical viewport pan when expression exceeds LCD height
+      if (lcdViewportRef.current && exprInnerRef.current && (mode === 'CALC' || mode === 'COMPLEX')) {
+        const safeScale = scale || 1;
+        const vpH = lcdViewportRef.current.getBoundingClientRect().height / safeScale;
+        const innerH = exprInnerRef.current.getBoundingClientRect().height / safeScale;
+        const minPanY = Math.min(0, vpH - innerH - 4);
+        if (minPanY < -1) {
+          if (dir === 'up' && pan.y < -1) {
+            manualPanRef.current = true;
+            setPan((p) => ({ ...p, y: Math.min(0, p.y + 16) }));
+            return;
+          }
+          if (dir === 'down' && pan.y > minPanY + 1) {
+            manualPanRef.current = true;
+            setPan((p) => ({ ...p, y: Math.max(minPanY, p.y - 16) }));
+            return;
+          }
+        }
       }
 
       if (dir === 'up' && mode === 'CALC') {
@@ -1978,6 +2056,8 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       justEvaluated,
       matPages,
       mode,
+      pan.y,
+      scale,
       statPages,
       statRows.length,
       tblStep,
@@ -2198,14 +2278,20 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
         <div className="flex flex-col justify-between h-full px-[7px] pt-[3px] pb-[4px]">
           <div
             ref={lcdViewportRef}
-            className="min-h-[38px] max-h-[58px] overflow-hidden flex items-start scroll-smooth"
+            className="relative min-h-[38px] max-h-[60px] h-[58px] overflow-hidden flex items-start"
           >
-            <NaturalMathExpr
-              nodes={ast}
-              cursor={cursor}
-              showCursor={!justEvaluated && !errorText}
-              cursorRef={cursorRef}
-            />
+            <div
+              ref={exprInnerRef}
+              className="inline-flex items-start will-change-transform"
+              style={{ transform: `translate3d(${pan.x}px, ${pan.y}px, 0)` }}
+            >
+              <NaturalMathExpr
+                nodes={ast}
+                cursor={cursor}
+                showCursor={!justEvaluated && !errorText}
+                cursorRef={cursorRef}
+              />
+            </div>
           </div>
           <div className="flex items-end justify-between gap-2 min-h-[28px]">
             <span className="text-[9.5px] font-mono text-[#141c13]/80 leading-none truncate">
@@ -3069,8 +3155,14 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 <SciKey
                   label={<span className="font-serif italic text-[14px] leading-none">x</span>}
                   shiftLabel="∑("
+                  alphaLabel="∏("
                   shiftActive={shift}
-                  onClick={() => insertText(shift ? 'sum(' : 'x', true)}
+                  alphaActive={alpha}
+                  onClick={() => {
+                    if (shift) { insertAstContainer('sum', true); return; }
+                    if (alpha) { insertAstContainer('prod', true); return; }
+                    insertText('x', true);
+                  }}
                 />
               </div>
 
@@ -3078,10 +3170,10 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
               <div className="grid grid-cols-6 gap-[5px] items-end">
                 <SciKey
                   label={<KeyFraction />}
-                  shiftLabel="a b/c"
+                  shiftLabel={<LegendMixedFraction />}
                   shiftActive={shift}
                   onClick={() => {
-                    if (shift) { clearModifiers(); handleToggleSD(); return; }
+                    if (shift) { insertAstContainer('mixedFraction', true); return; }
                     insertAstFraction();
                   }}
                 />

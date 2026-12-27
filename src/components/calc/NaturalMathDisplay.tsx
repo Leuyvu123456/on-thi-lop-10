@@ -163,6 +163,29 @@ function renderNode(node: ExprNode, ctx: RenderCtx, depth: number): ReactNode {
         </span>
       );
 
+    case 'mixedFraction':
+      return (
+        <span
+          key={node.id}
+          className="inline-flex items-center align-middle mx-[2px] gap-[2px]"
+        >
+          <span className="inline-flex items-center">
+            {renderSlot(node.whole, node.id, 'whole', ctx, depth + 1, true)}
+          </span>
+          <span
+            className="inline-flex flex-col items-center justify-center leading-[1.05]"
+            style={{ fontSize: depth > 1 ? '0.8em' : '0.78em' }}
+          >
+            <span className="inline-flex items-center justify-center px-[3px] pb-[1.5px] border-b-[1.25px] border-[#141c13] min-w-[12px] min-h-[11px]">
+              {renderSlot(node.num, node.id, 'num', ctx, depth + 1, true)}
+            </span>
+            <span className="inline-flex items-center justify-center px-[3px] pt-[1.5px] min-w-[12px] min-h-[11px]">
+              {renderSlot(node.den, node.id, 'den', ctx, depth + 1, true)}
+            </span>
+          </span>
+        </span>
+      );
+
     case 'sqrt':
       return (
         <span
@@ -246,6 +269,32 @@ function renderNode(node: ExprNode, ctx: RenderCtx, depth: number): ReactNode {
           </span>
         </span>
       );
+
+    case 'sum':
+    case 'prod': {
+      const symbol = node.type === 'sum' ? '∑' : '∏';
+      return (
+        <span key={node.id} className="inline-flex items-center align-middle mx-[1px] gap-[2px]">
+          <span className="inline-flex flex-col items-center leading-none">
+            <span className="inline-flex items-center justify-center mb-[1px]" style={{ fontSize: '0.6em' }}>
+              {renderSlot(node.upper, node.id, 'upper', ctx, depth + 1, true)}
+            </span>
+            <span className="font-serif font-semibold text-[1.3em] leading-[0.88] text-[#141c13]">
+              {symbol}
+            </span>
+            <span className="inline-flex items-center justify-center mt-[1px]" style={{ fontSize: '0.58em' }}>
+              <span className="font-serif italic pr-[1px]">x=</span>
+              {renderSlot(node.lower, node.id, 'lower', ctx, depth + 1, true)}
+            </span>
+          </span>
+          <span className="leading-none">(</span>
+          <span className="inline-flex items-center">
+            {renderSlot(node.body, node.id, 'body', ctx, depth + 1, true)}
+          </span>
+          <span className="leading-none">)</span>
+        </span>
+      );
+    }
 
     case 'abs':
       return (

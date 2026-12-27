@@ -5,6 +5,7 @@
 
 export type ExprSlotName =
   | 'main'
+  | 'whole'
   | 'num'
   | 'den'
   | 'body'
@@ -17,11 +18,14 @@ export type ExprSlotName =
 export type ExprNode =
   | { id: string; type: 'char'; value: string }
   | { id: string; type: 'fraction'; num: ExprNode[]; den: ExprNode[] }
+  | { id: string; type: 'mixedFraction'; whole: ExprNode[]; num: ExprNode[]; den: ExprNode[] }
   | { id: string; type: 'sqrt'; body: ExprNode[] }
   | { id: string; type: 'nthRoot'; degree: ExprNode[]; body: ExprNode[] }
   | { id: string; type: 'power'; exp: ExprNode[] }
   | { id: string; type: 'log'; base: ExprNode[]; body: ExprNode[] }
   | { id: string; type: 'integral'; lower: ExprNode[]; upper: ExprNode[]; body: ExprNode[] }
+  | { id: string; type: 'sum'; lower: ExprNode[]; upper: ExprNode[]; body: ExprNode[] }
+  | { id: string; type: 'prod'; lower: ExprNode[]; upper: ExprNode[]; body: ExprNode[] }
   | { id: string; type: 'abs'; body: ExprNode[] };
 
 export interface CursorState {
@@ -54,6 +58,8 @@ export function getContainerSlots(node: ExprNode): ExprSlotName[] {
   switch (node.type) {
     case 'fraction':
       return ['num', 'den'];
+    case 'mixedFraction':
+      return ['whole', 'num', 'den'];
     case 'sqrt':
       return ['body'];
     case 'nthRoot':
@@ -63,6 +69,8 @@ export function getContainerSlots(node: ExprNode): ExprSlotName[] {
     case 'log':
       return ['base', 'body'];
     case 'integral':
+    case 'sum':
+    case 'prod':
       return ['lower', 'upper', 'body'];
     case 'abs':
       return ['body'];
@@ -74,6 +82,12 @@ export function getContainerSlots(node: ExprNode): ExprSlotName[] {
 export function getSlotArray(node: ExprNode, slot: ExprSlotName): ExprNode[] {
   if (node.type === 'fraction') {
     return slot === 'num' ? node.num : slot === 'den' ? node.den : [];
+  }
+  if (node.type === 'mixedFraction') {
+    if (slot === 'whole') return node.whole;
+    if (slot === 'num') return node.num;
+    if (slot === 'den') return node.den;
+    return [];
   }
   if (node.type === 'sqrt' || node.type === 'abs') {
     return slot === 'body' ? node.body : [];
@@ -87,7 +101,7 @@ export function getSlotArray(node: ExprNode, slot: ExprSlotName): ExprNode[] {
   if (node.type === 'log') {
     return slot === 'base' ? node.base : slot === 'body' ? node.body : [];
   }
-  if (node.type === 'integral') {
+  if (node.type === 'integral' || node.type === 'sum' || node.type === 'prod') {
     if (slot === 'lower') return node.lower;
     if (slot === 'upper') return node.upper;
     if (slot === 'body') return node.body;
@@ -98,6 +112,11 @@ export function getSlotArray(node: ExprNode, slot: ExprSlotName): ExprNode[] {
 
 function setSlotArray(node: ExprNode, slot: ExprSlotName, next: ExprNode[]): ExprNode {
   if (node.type === 'fraction') {
+    if (slot === 'num') return { ...node, num: next };
+    if (slot === 'den') return { ...node, den: next };
+  }
+  if (node.type === 'mixedFraction') {
+    if (slot === 'whole') return { ...node, whole: next };
     if (slot === 'num') return { ...node, num: next };
     if (slot === 'den') return { ...node, den: next };
   }
@@ -115,7 +134,7 @@ function setSlotArray(node: ExprNode, slot: ExprSlotName, next: ExprNode[]): Exp
     if (slot === 'base') return { ...node, base: next };
     if (slot === 'body') return { ...node, body: next };
   }
-  if (node.type === 'integral') {
+  if (node.type === 'integral' || node.type === 'sum' || node.type === 'prod') {
     if (slot === 'lower') return { ...node, lower: next };
     if (slot === 'upper') return { ...node, upper: next };
     if (slot === 'body') return { ...node, body: next };
@@ -130,6 +149,13 @@ export function cloneAst(nodes: ExprNode[]): ExprNode[] {
         return { ...n };
       case 'fraction':
         return { ...n, num: cloneAst(n.num), den: cloneAst(n.den) };
+      case 'mixedFraction':
+        return {
+          ...n,
+          whole: cloneAst(n.whole),
+          num: cloneAst(n.num),
+          den: cloneAst(n.den),
+        };
       case 'sqrt':
         return { ...n, body: cloneAst(n.body) };
       case 'nthRoot':
@@ -139,6 +165,8 @@ export function cloneAst(nodes: ExprNode[]): ExprNode[] {
       case 'log':
         return { ...n, base: cloneAst(n.base), body: cloneAst(n.body) };
       case 'integral':
+      case 'sum':
+      case 'prod':
         return {
           ...n,
           lower: cloneAst(n.lower),
@@ -303,7 +331,17 @@ export function insertFractionAtCursor(root: ExprNode[], cursor: CursorState): A
   };
 }
 
-export type ContainerKind = 'sqrt' | 'cbrt' | 'nthRoot' | 'power' | 'log' | 'integral' | 'abs';
+export type ContainerKind =
+  | 'mixedFraction'
+  | 'sqrt'
+  | 'cbrt'
+  | 'nthRoot'
+  | 'power'
+  | 'log'
+  | 'integral'
+  | 'sum'
+  | 'prod'
+  | 'abs';
 
 /** Insert structured template node with dashed empty boxes □ and place cursor in first slot */
 export function insertContainerAtCursor(
@@ -319,6 +357,10 @@ export function insertContainerAtCursor(
   let targetSlot: ExprSlotName;
 
   switch (kind) {
+    case 'mixedFraction':
+      node = { id: nextNodeId(), type: 'mixedFraction', whole: [], num: [], den: [] };
+      targetSlot = 'whole';
+      break;
     case 'sqrt':
       node = { id: nextNodeId(), type: 'sqrt', body: [] };
       targetSlot = 'body';
@@ -341,6 +383,14 @@ export function insertContainerAtCursor(
       break;
     case 'integral':
       node = { id: nextNodeId(), type: 'integral', lower: [], upper: [], body: [] };
+      targetSlot = 'lower';
+      break;
+    case 'sum':
+      node = { id: nextNodeId(), type: 'sum', lower: [], upper: [], body: [] };
+      targetSlot = 'lower';
+      break;
+    case 'prod':
+      node = { id: nextNodeId(), type: 'prod', lower: [], upper: [], body: [] };
       targetSlot = 'lower';
       break;
     case 'abs':
@@ -541,7 +591,7 @@ export function moveCursor(
     if (!info) break;
     const n = info.node;
 
-    if (n.type === 'fraction') {
+    if (n.type === 'fraction' || n.type === 'mixedFraction') {
       if (dir === 'down' && walkSlot === 'num') {
         return { parentId: n.id, slot: 'den', index: Math.min(safeIdx, n.den.length) };
       }
@@ -549,7 +599,7 @@ export function moveCursor(
         return { parentId: n.id, slot: 'num', index: Math.min(safeIdx, n.num.length) };
       }
     }
-    if (n.type === 'integral') {
+    if (n.type === 'integral' || n.type === 'sum' || n.type === 'prod') {
       if (dir === 'up' && walkSlot === 'lower') {
         return { parentId: n.id, slot: 'body', index: 0 };
       }
@@ -615,7 +665,10 @@ export function astToExpression(nodes: ExprNode[]): string {
         n.type === 'log' ||
         n.type === 'abs' ||
         n.type === 'fraction' ||
+        n.type === 'mixedFraction' ||
         n.type === 'integral' ||
+        n.type === 'sum' ||
+        n.type === 'prod' ||
         (n.type === 'char' &&
           (n.value === '(' ||
             n.value === 'π' ||
@@ -628,11 +681,14 @@ export function astToExpression(nodes: ExprNode[]): string {
     const prevClosesExpr =
       prev !== null &&
       (prev.type === 'fraction' ||
+        prev.type === 'mixedFraction' ||
         prev.type === 'sqrt' ||
         prev.type === 'nthRoot' ||
         prev.type === 'power' ||
         prev.type === 'log' ||
         prev.type === 'integral' ||
+        prev.type === 'sum' ||
+        prev.type === 'prod' ||
         prev.type === 'abs' ||
         (prev.type === 'char' &&
           (prev.value === ')' ||
@@ -675,6 +731,14 @@ export function astToExpression(nodes: ExprNode[]): string {
         parts.push(`((${num})/(${den}))`);
         break;
       }
+      case 'mixedFraction': {
+        const w = astToExpression(n.whole) || '0';
+        const num = astToExpression(n.num) || '0';
+        const den = astToExpression(n.den) || '1';
+        const sign = /^\s*[-−]/.test(w) ? '-' : '+';
+        parts.push(`((${w})${sign}((${num})/(${den})))`);
+        break;
+      }
       case 'sqrt': {
         parts.push(`sqrt(${astToExpression(n.body)})`);
         break;
@@ -705,11 +769,24 @@ export function astToExpression(nodes: ExprNode[]): string {
         break;
       }
       case 'integral': {
-        // Placeholder token; handled cleanly by evaluateAstIntegral if present
         const lo = astToExpression(n.lower) || '0';
         const hi = astToExpression(n.upper) || '1';
         const bd = astToExpression(n.body) || 'x';
         parts.push(`__INT__(${bd}|${lo}|${hi})`);
+        break;
+      }
+      case 'sum': {
+        const lo = astToExpression(n.lower) || '1';
+        const hi = astToExpression(n.upper) || '1';
+        const bd = astToExpression(n.body) || 'x';
+        parts.push(`__SUM__(${bd}|${lo}|${hi})`);
+        break;
+      }
+      case 'prod': {
+        const lo = astToExpression(n.lower) || '1';
+        const hi = astToExpression(n.upper) || '1';
+        const bd = astToExpression(n.body) || 'x';
+        parts.push(`__PROD__(${bd}|${lo}|${hi})`);
         break;
       }
       case 'abs': {
@@ -731,6 +808,8 @@ export function astToDisplayText(nodes: ExprNode[]): string {
           return n.value;
         case 'fraction':
           return `(${astToDisplayText(n.num)}/${astToDisplayText(n.den)})`;
+        case 'mixedFraction':
+          return `(${astToDisplayText(n.whole)} ${astToDisplayText(n.num)}/${astToDisplayText(n.den)})`;
         case 'sqrt':
           return `√(${astToDisplayText(n.body)})`;
         case 'nthRoot': {
@@ -745,6 +824,10 @@ export function astToDisplayText(nodes: ExprNode[]): string {
           return `log_${astToDisplayText(n.base)}(${astToDisplayText(n.body)})`;
         case 'integral':
           return `∫[${astToDisplayText(n.lower)},${astToDisplayText(n.upper)}](${astToDisplayText(n.body)})dx`;
+        case 'sum':
+          return `∑[x=${astToDisplayText(n.lower)},${astToDisplayText(n.upper)}](${astToDisplayText(n.body)})`;
+        case 'prod':
+          return `∏[x=${astToDisplayText(n.lower)},${astToDisplayText(n.upper)}](${astToDisplayText(n.body)})`;
         case 'abs':
           return `|${astToDisplayText(n.body)}|`;
       }
@@ -756,30 +839,33 @@ export function isAstEmpty(nodes: ExprNode[]): boolean {
   return nodes.length === 0;
 }
 
-/** Check if AST contains an integral template node */
-export function hasIntegralNode(nodes: ExprNode[]): boolean {
+/** Check if AST contains an integral, sum, or product template node */
+export function hasSpecialEvalNode(nodes: ExprNode[]): boolean {
   for (const n of nodes) {
-    if (n.type === 'integral') return true;
+    if (n.type === 'integral' || n.type === 'sum' || n.type === 'prod') return true;
     for (const s of getContainerSlots(n)) {
-      if (hasIntegralNode(getSlotArray(n, s))) return true;
+      if (hasSpecialEvalNode(getSlotArray(n, s))) return true;
     }
   }
   return false;
 }
 
-/** Evaluate any embedded integral nodes numerically before handing string to calcEngine */
-export function resolveIntegralsInExpr(
-  expr: string,
-  evalIntegral: (fnExpr: string, a: number, b: number) => number | null
+/** Backward-compatible alias */
+export const hasIntegralNode = hasSpecialEvalNode;
+
+function replaceMarkerToken(
+  input: string,
+  marker: string,
+  evaluator: (fnExpr: string, a: number, b: number) => number | null
 ): string | null {
-  let out = expr;
+  let out = input;
   let guard = 0;
-  while (out.includes('__INT__(') && guard < 6) {
+  while (out.includes(marker) && guard < 8) {
     guard += 1;
-    const start = out.indexOf('__INT__(');
+    const start = out.indexOf(marker);
     let depth = 0;
     let end = -1;
-    for (let i = start + 7; i < out.length; i += 1) {
+    for (let i = start + marker.length - 1; i < out.length; i += 1) {
       if (out[i] === '(') depth += 1;
       else if (out[i] === ')') {
         depth -= 1;
@@ -790,16 +876,57 @@ export function resolveIntegralsInExpr(
       }
     }
     if (end === -1) return null;
-    const inner = out.slice(start + 8, end);
+    const inner = out.slice(start + marker.length, end);
     const segs = inner.split('|');
     if (segs.length !== 3) return null;
     const a = Number(segs[1]);
     const b = Number(segs[2]);
     if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
-    const val = evalIntegral(segs[0], a, b);
+    const val = evaluator(segs[0], a, b);
     if (val === null || !Number.isFinite(val)) return null;
     out = out.slice(0, start) + `(${val})` + out.slice(end + 1);
   }
+  return out;
+}
+
+/** Evaluate embedded integral (∫), summation (∑), and product (∏) nodes numerically */
+export function resolveSpecialNodesInExpr(
+  expr: string,
+  evalIntegral: (fnExpr: string, a: number, b: number) => number | null,
+  evalAtX: (fnExpr: string, xVal: number) => number | null
+): string | null {
+  let out: string | null = expr;
+
+  out = replaceMarkerToken(out, '__INT__(', evalIntegral);
+  if (out === null) return null;
+
+  out = replaceMarkerToken(out, '__SUM__(', (fnExpr, a, b) => {
+    const start = Math.ceil(a);
+    const stop = Math.floor(b);
+    if (stop < start || stop - start > 10000) return null;
+    let total = 0;
+    for (let k = start; k <= stop; k += 1) {
+      const v = evalAtX(fnExpr, k);
+      if (v === null || !Number.isFinite(v)) return null;
+      total += v;
+    }
+    return total;
+  });
+  if (out === null) return null;
+
+  out = replaceMarkerToken(out, '__PROD__(', (fnExpr, a, b) => {
+    const start = Math.ceil(a);
+    const stop = Math.floor(b);
+    if (stop < start || stop - start > 10000) return null;
+    let total = 1;
+    for (let k = start; k <= stop; k += 1) {
+      const v = evalAtX(fnExpr, k);
+      if (v === null || !Number.isFinite(v)) return null;
+      total *= v;
+    }
+    return total;
+  });
+
   return out;
 }
 
