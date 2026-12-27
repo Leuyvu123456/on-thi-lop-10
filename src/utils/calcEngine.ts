@@ -1,0 +1,1073 @@
+/**
+ * Safe recursive-descent math expression evaluator (no eval / Function)
+ * tailored for the ONTHI-10 Scientific 580 floating calculator.
+ */
+
+export type AngleUnit = 'DEG' | 'RAD';
+
+export type VarName = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'x' | 'y' | 'M';
+export const VAR_NAMES: VarName[] = ['A', 'B', 'C', 'D', 'E', 'F', 'x', 'y', 'M'];
+
+export interface EvalContext {
+  angleUnit: AngleUnit;
+  ans: number;
+  preAns?: number;
+  memory: number;
+  x?: number;
+  vars?: Partial<Record<VarName, number>>;
+}
+
+export interface EvalResult {
+  ok: boolean;
+  value?: number;
+  error?: string;
+}
+
+export interface QuadraticSolution {
+  kind: 'linear' | 'infinite' | 'none' | 'two-real' | 'double-real' | 'complex';
+  delta?: number;
+  roots?: [number, number] | [number];
+  realPart?: number;
+  imagPart?: number;
+  vertex?: { x: number; y: number };
+  summary: string;
+}
+
+export interface CubicSolution {
+  kind: 'quadratic' | 'one-real' | 'double-real' | 'triple-real' | 'three-real';
+  roots: number[];
+  complexNote?: string;
+  summary: string;
+}
+
+export interface System2Solution {
+  kind: 'unique' | 'infinite' | 'none';
+  det: number;
+  detX: number;
+  detY: number;
+  x?: number;
+  y?: number;
+  summary: string;
+}
+
+export interface System3Solution {
+  kind: 'unique' | 'singular';
+  det: number;
+  x?: number;
+  y?: number;
+  z?: number;
+  summary: string;
+}
+
+export type InequalityOp = '>' | '<' | '>=' | '<=';
+
+function gcd(a: number, b: number): number {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+function factorial(n: number): number {
+  if (!Number.isFinite(n) || n < 0) return NaN;
+  if (Math.abs(n - Math.round(n)) > 1e-10) return NaN;
+  const k = Math.round(n);
+  if (k > 170) return Infinity;
+  let res = 1;
+  for (let i = 2; i <= k; i += 1) res *= i;
+  return res;
+}
+
+export function cleanNumber(val: number): number {
+  if (!Number.isFinite(val)) return val;
+  if (Math.abs(val) < 1e-12) return 0;
+  return Number(val.toPrecision(12));
+}
+
+export function formatCalcNumber(val: number): string {
+  if (!Number.isFinite(val)) {
+    return Number.isNaN(val) ? 'Math ERROR' : val > 0 ? '∞' : '-∞';
+  }
+  const c = cleanNumber(val);
+  if (c === 0) return '0';
+  const abs = Math.abs(c);
+  if (abs >= 1e10 || (abs > 0 && abs < 1e-6)) {
+    return c.toExponential(6).replace(/\.?0+e/, 'e').replace('e+', '×10^').replace('e-', '×10^-');
+  }
+  return String(c);
+}
+
+/**
+ * Continued fraction approximation for S⇔D display.
+ */
+export function toFractionString(val: number, maxDen = 10000): string | null {
+  if (!Number.isFinite(val)) return null;
+  const c = cleanNumber(val);
+  if (Math.abs(c - Math.round(c)) < 1e-11) return null;
+  if (Math.abs(c) > 1e7) return null;
+
+  const sign = c < 0 ? '-' : '';
+  const x = Math.abs(c);
+  let h1 = 1;
+  let h2 = 0;
+  let k1 = 0;
+  let k2 = 1;
+  let b = x;
+
+  for (let iter = 0; iter < 24; iter += 1) {
+    const a = Math.floor(b);
+    const auxH = h1;
+    h1 = a * h1 + h2;
+    h2 = auxH;
+    const auxK = k1;
+    k1 = a * k1 + k2;
+    k2 = auxK;
+    if (k1 > maxDen) return null;
+    if (Math.abs(x - h1 / k1) < 1e-9) {
+      if (k1 === 1) return null;
+      const g = gcd(h1, k1);
+      return `${sign}${h1 / g}/${k1 / g}`;
+    }
+    const diff = b - a;
+    if (diff < 1e-12) break;
+    b = 1 / diff;
+  }
+  return null;
+}
+
+function lcm(a: number, b: number): number {
+  const x = Math.abs(Math.round(a));
+  const y = Math.abs(Math.round(b));
+  if (x === 0 || y === 0) return 0;
+  return (x / gcd(x, y)) * y;
+}
+
+const SUPERSCRIPT_MAP: Record<string, string> = {
+  '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
+  '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+};
+
+function toSuperscript(n: number): string {
+  return String(n).split('').map((ch) => SUPERSCRIPT_MAP[ch] ?? ch).join('');
+}
+
+/** Prime factorization for SHIFT + ° ' " (FACT), e.g., 360 -> "2³ × 3² × 5" */
+export function factorizeInteger(val: number): string | null {
+  if (!Number.isFinite(val)) return null;
+  if (Math.abs(val - Math.round(val)) > 1e-9) return null;
+  let n = Math.round(val);
+  if (Math.abs(n) > 1e12) return null;
+  const sign = n < 0 ? '-' : '';
+  n = Math.abs(n);
+  if (n <= 1) return `${sign}${n}`;
+
+  const factors: Array<[number, number]> = [];
+  let d = 2;
+  while (d * d <= n) {
+    if (n % d === 0) {
+      let count = 0;
+      while (n % d === 0) {
+        n /= d;
+        count += 1;
+      }
+      factors.push([d, count]);
+    }
+    d = d === 2 ? 3 : d + 2;
+  }
+  if (n > 1) factors.push([n, 1]);
+  return sign + factors.map(([p, e]) => (e > 1 ? `${p}${toSuperscript(e)}` : `${p}`)).join(' × ');
+}
+
+/** Mixed fraction representation (a b/c) for SHIFT + S⇔D */
+export function toMixedFractionString(val: number, maxDen = 10000): string | null {
+  const frac = toFractionString(val, maxDen);
+  if (!frac) return null;
+  const sign = frac.startsWith('-') ? '-' : '';
+  const body = sign ? frac.slice(1) : frac;
+  const [numStr, denStr] = body.split('/');
+  const num = Number(numStr);
+  const den = Number(denStr);
+  if (!den || num < den) return frac;
+  const whole = Math.floor(num / den);
+  const rem = num % den;
+  return rem === 0 ? `${sign}${whole}` : `${sign}${whole} ${rem}/${den}`;
+}
+
+export function formatDMS(val: number): string {
+  if (!Number.isFinite(val)) return 'Math ERROR';
+  const sign = val < 0 ? '-' : '';
+  const abs = Math.abs(val);
+  const d = Math.floor(abs);
+  const minFloat = (abs - d) * 60;
+  const m = Math.floor(minFloat);
+  const s = cleanNumber((minFloat - m) * 60);
+  const secStr = s.toFixed(2).replace(/\.?0+$/, '') || '0';
+  return `${sign}${d}° ${m}' ${secStr}"`;
+}
+
+export function formatENG(val: number): string {
+  if (!Number.isFinite(val) || val === 0) return formatCalcNumber(val);
+  const sign = val < 0 ? '-' : '';
+  const abs = Math.abs(val);
+  const exp = Math.floor(Math.log10(abs));
+  const engExp = Math.floor(exp / 3) * 3;
+  const mantissa = cleanNumber(abs / Math.pow(10, engExp));
+  return `${sign}${mantissa}×10^${engExp}`;
+}
+
+type TokenType = 'num' | 'id' | 'op' | 'lparen' | 'rparen' | 'comma';
+interface Token {
+  type: TokenType;
+  value: string;
+}
+
+function preprocessExpression(raw: string): string {
+  return raw
+    .replace(/\s+/g, '')
+    .replace(/×10\^/g, '*10^')
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/')
+    .replace(/−/g, '-')
+    .replace(/–/g, '-')
+    .replace(/π/g, 'pi')
+    .replace(/RanInt#\(/gi, 'ranint(')
+    .replace(/Ran#/gi, 'ranhash')
+    .replace(/²/g, '^2')
+    .replace(/³/g, '^3')
+    .replace(/⁻¹/g, '^(-1)')
+    .replace(/√\(/g, 'sqrt(')
+    .replace(/√([0-9.]+|[a-zA-Z]+)/g, 'sqrt($1)')
+    .replace(/∛\(/g, 'cbrt(')
+    .replace(/∛([0-9.]+|[a-zA-Z]+)/g, 'cbrt($1)');
+}
+
+function tokenize(input: string): Token[] {
+  const tokens: Token[] = [];
+  let i = 0;
+  while (i < input.length) {
+    const ch = input[i];
+    if (/[0-9.]/.test(ch)) {
+      let num = ch;
+      i += 1;
+      while (i < input.length && /[0-9.]/.test(input[i])) {
+        num += input[i];
+        i += 1;
+      }
+      if (i < input.length && (input[i] === 'E' || input[i] === 'e') && /[0-9+-]/.test(input[i + 1] ?? '')) {
+        num += 'e';
+        i += 1;
+        if (input[i] === '+' || input[i] === '-') {
+          num += input[i];
+          i += 1;
+        }
+        while (i < input.length && /[0-9]/.test(input[i])) {
+          num += input[i];
+          i += 1;
+        }
+      }
+      tokens.push({ type: 'num', value: num });
+    } else if (/[a-zA-Z_]/.test(ch)) {
+      let id = ch;
+      i += 1;
+      while (i < input.length && /[a-zA-Z0-9_]/.test(input[i])) {
+        id += input[i];
+        i += 1;
+      }
+      tokens.push({ type: 'id', value: id });
+    } else if (ch === '(') {
+      tokens.push({ type: 'lparen', value: ch });
+      i += 1;
+    } else if (ch === ')') {
+      tokens.push({ type: 'rparen', value: ch });
+      i += 1;
+    } else if (ch === ',') {
+      tokens.push({ type: 'comma', value: ch });
+      i += 1;
+    } else if ('+-*/^!%°'.includes(ch)) {
+      tokens.push({ type: 'op', value: ch });
+      i += 1;
+    } else {
+      throw new Error(`Ký tự không hợp lệ: "${ch}"`);
+    }
+  }
+
+  // Expand adjacent single-letter variable clusters (e.g. AB -> A B, 2xy -> 2 x y)
+  const SINGLE_VARS = new Set(['A', 'B', 'C', 'D', 'E', 'F', 'M', 'x', 'y', 'X', 'Y', 'e']);
+  const KNOWN_WORDS = new Set([
+    'pi', 'Ans', 'ANS', 'ans', 'PreAns', 'preans', 'ranhash', 'ranint',
+    'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'arcsin', 'arccos', 'arctan',
+    'sqrt', 'cbrt', 'log', 'ln', 'exp', 'abs', 'gcd', 'lcm', 'npr', 'ncr',
+    'int', 'intg', 'rnd', 'mod', 'pol', 'rec', 'floor', 'ceil',
+  ]);
+  const expanded: Token[] = [];
+  for (const tok of tokens) {
+    if (
+      tok.type === 'id' &&
+      tok.value.length > 1 &&
+      !KNOWN_WORDS.has(tok.value) &&
+      !KNOWN_WORDS.has(tok.value.toLowerCase()) &&
+      tok.value.split('').every((c) => SINGLE_VARS.has(c))
+    ) {
+      for (const ch of tok.value) expanded.push({ type: 'id', value: ch });
+    } else {
+      expanded.push(tok);
+    }
+  }
+
+  const CONSTS = new Set(['pi', 'e', 'Ans', 'ANS', 'ans', 'PreAns', 'preans', 'ranhash', 'A', 'B', 'C', 'D', 'E', 'F', 'M', 'x', 'y', 'X', 'Y']);
+  const out: Token[] = [];
+  for (let idx = 0; idx < expanded.length; idx += 1) {
+    const cur = expanded[idx];
+    const prev = out[out.length - 1];
+    if (prev) {
+      const prevIsValue =
+        prev.type === 'num' ||
+        prev.type === 'rparen' ||
+        (prev.type === 'op' && (prev.value === '!' || prev.value === '%' || prev.value === '°')) ||
+        (prev.type === 'id' && CONSTS.has(prev.value));
+      const curStartsValue = cur.type === 'lparen' || cur.type === 'id' || cur.type === 'num';
+      if (prevIsValue && curStartsValue) {
+        out.push({ type: 'op', value: '*' });
+      }
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
+function autoCloseParens(expr: string): string {
+  let depth = 0;
+  for (const ch of expr) {
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+  }
+  return depth > 0 ? expr + ')'.repeat(depth) : expr;
+}
+
+export function evaluateExpression(rawExpr: string, ctx: EvalContext): EvalResult {
+  const trimmed = rawExpr.trim();
+  if (!trimmed) return { ok: true, value: 0 };
+
+  try {
+    const pre = autoCloseParens(preprocessExpression(trimmed));
+    const tokens = tokenize(pre);
+    if (tokens.length === 0) return { ok: true, value: 0 };
+
+    let pos = 0;
+    const peek = () => tokens[pos];
+    const consume = () => tokens[pos++];
+
+    const toRad = (v: number) => (ctx.angleUnit === 'DEG' ? (v * Math.PI) / 180 : v);
+    const fromRad = (v: number) => (ctx.angleUnit === 'DEG' ? (v * 180) / Math.PI : v);
+
+    const parseAddSub = (): number => {
+      let left = parseMulDiv();
+      while (peek()?.type === 'op' && (peek().value === '+' || peek().value === '-')) {
+        const op = consume().value;
+        const right = parseMulDiv();
+        left = op === '+' ? left + right : left - right;
+      }
+      return left;
+    };
+
+    const parseMulDiv = (): number => {
+      let left = parseUnary();
+      while (peek()?.type === 'op' && (peek().value === '*' || peek().value === '/')) {
+        const op = consume().value;
+        const right = parseUnary();
+        if (op === '/') {
+          if (right === 0) throw new Error('Không thể chia cho 0');
+          left /= right;
+        } else {
+          left *= right;
+        }
+      }
+      return left;
+    };
+
+    const parseUnary = (): number => {
+      if (peek()?.type === 'op' && (peek().value === '+' || peek().value === '-')) {
+        const op = consume().value;
+        const val = parseUnary();
+        return op === '-' ? -val : val;
+      }
+      return parsePower();
+    };
+
+    const parsePower = (): number => {
+      const base = parsePostfix();
+      if (peek()?.type === 'op' && peek().value === '^') {
+        consume();
+        const exp = parseUnary();
+        return Math.pow(base, exp);
+      }
+      return base;
+    };
+
+    const parsePostfix = (): number => {
+      let val = parsePrimary();
+      while (peek()?.type === 'op' && (peek().value === '!' || peek().value === '%' || peek().value === '°')) {
+        const op = consume().value;
+        if (op === '!') {
+          val = factorial(val);
+        } else if (op === '%') {
+          val /= 100;
+        } else if (op === '°') {
+          if (ctx.angleUnit === 'RAD') {
+            val = (val * Math.PI) / 180;
+          }
+        }
+      }
+      return val;
+    };
+
+    const parsePrimary = (): number => {
+      const t = peek();
+      if (!t) throw new Error('Syntax ERROR');
+
+      if (t.type === 'num') {
+        consume();
+        const n = Number(t.value);
+        if (Number.isNaN(n)) throw new Error('Syntax ERROR');
+        return n;
+      }
+
+      if (t.type === 'lparen') {
+        consume();
+        const val = parseAddSub();
+        if (peek()?.type !== 'rparen') throw new Error('Syntax ERROR');
+        consume();
+        return val;
+      }
+
+      if (t.type === 'id') {
+        consume();
+        const name = t.value;
+        const lower = name.toLowerCase();
+
+        if (lower === 'pi') return Math.PI;
+        if (name === 'e') return Math.E;
+        if (lower === 'ans') return ctx.ans;
+        if (lower === 'preans') return ctx.preAns ?? 0;
+        if (lower === 'ranhash') return Math.random();
+        if (name === 'M') return ctx.vars?.M ?? ctx.memory;
+        if (name === 'A' || name === 'B' || name === 'C' || name === 'D' || name === 'E' || name === 'F') {
+          return ctx.vars?.[name] ?? 0;
+        }
+        if (lower === 'y') return ctx.vars?.y ?? 0;
+        if (lower === 'x') return ctx.x !== undefined ? ctx.x : (ctx.vars?.x ?? 0);
+
+        const args: number[] = [];
+        if (peek()?.type === 'lparen') {
+          consume();
+          if (peek()?.type !== 'rparen') {
+            args.push(parseAddSub());
+            while (peek()?.type === 'comma') {
+              consume();
+              args.push(parseAddSub());
+            }
+          }
+          if (peek()?.type !== 'rparen') throw new Error('Syntax ERROR');
+          consume();
+        } else {
+          args.push(parseUnary());
+        }
+
+        const a = args[0];
+        if (a === undefined) throw new Error('Syntax ERROR');
+
+        switch (lower) {
+          case 'sin': {
+            const rad = toRad(a);
+            return Math.abs(Math.sin(rad)) < 1e-12 ? 0 : Math.sin(rad);
+          }
+          case 'cos': {
+            const rad = toRad(a);
+            return Math.abs(Math.cos(rad)) < 1e-12 ? 0 : Math.cos(rad);
+          }
+          case 'tan': {
+            const rad = toRad(a);
+            if (Math.abs(Math.cos(rad)) < 1e-12) throw new Error('Math ERROR');
+            return Math.tan(rad);
+          }
+          case 'asin':
+          case 'arcsin':
+            if (a < -1 || a > 1) throw new Error('Math ERROR');
+            return fromRad(Math.asin(a));
+          case 'acos':
+          case 'arccos':
+            if (a < -1 || a > 1) throw new Error('Math ERROR');
+            return fromRad(Math.acos(a));
+          case 'atan':
+          case 'arctan':
+            return fromRad(Math.atan(a));
+          case 'sqrt':
+            if (a < 0) throw new Error('Math ERROR');
+            return Math.sqrt(a);
+          case 'cbrt':
+            return Math.cbrt(a);
+          case 'log':
+            if (args.length === 2) {
+              if (args[0] <= 0 || args[0] === 1 || args[1] <= 0) throw new Error('Math ERROR');
+              return Math.log(args[1]) / Math.log(args[0]);
+            }
+            if (a <= 0) throw new Error('Math ERROR');
+            return Math.log10(a);
+          case 'ln':
+            if (a <= 0) throw new Error('Math ERROR');
+            return Math.log(a);
+          case 'exp':
+            return Math.exp(a);
+          case 'abs':
+            return Math.abs(a);
+          case 'int':
+            return Math.trunc(a);
+          case 'intg':
+          case 'floor':
+            return Math.floor(a);
+          case 'ceil':
+            return Math.ceil(a);
+          case 'rnd':
+            return Number(a.toPrecision(10));
+          case 'gcd':
+            if (args.length < 2) throw new Error('Nhập GCD(a,b)');
+            return args.reduce((acc, cur) => gcd(acc, cur));
+          case 'lcm':
+            if (args.length < 2) throw new Error('Nhập LCM(a,b)');
+            return args.reduce((acc, cur) => lcm(acc, cur));
+          case 'npr': {
+            if (args.length < 2) throw new Error('Nhập nPr(n,r)');
+            const n = Math.round(args[0]);
+            const r = Math.round(args[1]);
+            if (n < 0 || r < 0 || r > n) throw new Error('Math ERROR');
+            return factorial(n) / factorial(n - r);
+          }
+          case 'ncr': {
+            if (args.length < 2) throw new Error('Nhập nCr(n,r)');
+            const n = Math.round(args[0]);
+            const r = Math.round(args[1]);
+            if (n < 0 || r < 0 || r > n) throw new Error('Math ERROR');
+            return factorial(n) / (factorial(r) * factorial(n - r));
+          }
+          case 'ranint': {
+            if (args.length < 2) throw new Error('Nhập RanInt#(a,b)');
+            const lo = Math.ceil(Math.min(args[0], args[1]));
+            const hi = Math.floor(Math.max(args[0], args[1]));
+            if (hi < lo) throw new Error('Math ERROR');
+            return lo + Math.floor(Math.random() * (hi - lo + 1));
+          }
+          case 'mod':
+            if (args.length < 2 || args[1] === 0) throw new Error('Math ERROR');
+            return args[0] % args[1];
+          case 'pol': {
+            if (args.length < 2) throw new Error('Nhập Pol(x,y)');
+            return Math.hypot(args[0], args[1]);
+          }
+          case 'rec': {
+            if (args.length < 2) throw new Error('Nhập Rec(r,θ)');
+            return args[0] * Math.cos(toRad(args[1]));
+          }
+          default:
+            throw new Error(`Không rõ hàm "${name}"`);
+        }
+      }
+
+      throw new Error('Syntax ERROR');
+    };
+
+    const result = parseAddSub();
+    if (pos < tokens.length) {
+      throw new Error('Syntax ERROR');
+    }
+    if (Number.isNaN(result) || !Number.isFinite(result)) {
+      return { ok: false, error: 'Math ERROR' };
+    }
+    return { ok: true, value: cleanNumber(result) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Syntax ERROR',
+    };
+  }
+}
+
+export function solveQuadratic(a: number, b: number, c: number): QuadraticSolution {
+  if (![a, b, c].every(Number.isFinite)) {
+    return { kind: 'none', summary: 'Hệ số không hợp lệ.' };
+  }
+  if (Math.abs(a) < 1e-12) {
+    if (Math.abs(b) < 1e-12) {
+      return Math.abs(c) < 1e-12
+        ? { kind: 'infinite', summary: 'Vô số nghiệm (mọi x ∈ ℝ)' }
+        : { kind: 'none', summary: 'Vô nghiệm' };
+    }
+    const x = cleanNumber(-c / b);
+    return { kind: 'linear', roots: [x], summary: `PT bậc nhất: x = ${formatCalcNumber(x)}` };
+  }
+
+  const delta = cleanNumber(b * b - 4 * a * c);
+  const xv = cleanNumber(-b / (2 * a));
+  const yv = cleanNumber(a * xv * xv + b * xv + c);
+  const vertex = { x: xv, y: yv };
+
+  if (delta > 1e-12) {
+    const s = Math.sqrt(delta);
+    const x1 = cleanNumber((-b - s) / (2 * a));
+    const x2 = cleanNumber((-b + s) / (2 * a));
+    const [r1, r2] = x1 <= x2 ? [x1, x2] : [x2, x1];
+    return {
+      kind: 'two-real',
+      delta,
+      roots: [r1, r2],
+      vertex,
+      summary: `Δ = ${formatCalcNumber(delta)} > 0 · 2 nghiệm`,
+    };
+  }
+
+  if (Math.abs(delta) <= 1e-12) {
+    return {
+      kind: 'double-real',
+      delta: 0,
+      roots: [xv],
+      vertex,
+      summary: `Δ = 0 · Nghiệm kép x = ${formatCalcNumber(xv)}`,
+    };
+  }
+
+  const imagPart = cleanNumber(Math.sqrt(-delta) / Math.abs(2 * a));
+  return {
+    kind: 'complex',
+    delta,
+    realPart: xv,
+    imagPart,
+    vertex,
+    summary: `Δ = ${formatCalcNumber(delta)} < 0 · Vô nghiệm thực`,
+  };
+}
+
+/**
+ * Solve cubic equation ax³ + bx² + cx + d = 0 (real roots sorted ascending).
+ */
+export function solveCubic(a: number, b: number, c: number, d: number): CubicSolution {
+  if (Math.abs(a) < 1e-12) {
+    const q = solveQuadratic(b, c, d);
+    const roots = q.roots ? [...q.roots] : [];
+    return { kind: 'quadratic', roots, summary: q.summary };
+  }
+
+  const p = (3 * a * c - b * b) / (3 * a * a);
+  const q = (2 * b * b * b - 9 * a * b * c + 27 * a * a * d) / (27 * a * a * a);
+  const disc = (q * q) / 4 + (p * p * p) / 27;
+  const shift = -b / (3 * a);
+
+  if (disc > 1e-12) {
+    const sq = Math.sqrt(disc);
+    const u = Math.cbrt(-q / 2 + sq);
+    const v = Math.cbrt(-q / 2 - sq);
+    const r1 = cleanNumber(u + v + shift);
+    return {
+      kind: 'one-real',
+      roots: [r1],
+      complexNote: '2 nghiệm phức còn lại',
+      summary: `1 nghiệm thực: x₁ = ${formatCalcNumber(r1)}`,
+    };
+  }
+
+  if (Math.abs(disc) <= 1e-12) {
+    if (Math.abs(q) <= 1e-12) {
+      const r = cleanNumber(shift);
+      return { kind: 'triple-real', roots: [r], summary: `Nghiệm bội ba: x = ${formatCalcNumber(r)}` };
+    }
+    const r1 = cleanNumber(2 * Math.cbrt(-q / 2) + shift);
+    const r2 = cleanNumber(-Math.cbrt(-q / 2) + shift);
+    const sorted = [r1, r2].sort((m, n) => m - n);
+    return {
+      kind: 'double-real',
+      roots: sorted,
+      summary: `Nghiệm bội: ${sorted.map(formatCalcNumber).join('; ')}`,
+    };
+  }
+
+  const r = Math.sqrt(-(p * p * p) / 27);
+  const phi = Math.acos(Math.max(-1, Math.min(1, -q / (2 * r))));
+  const m = 2 * Math.cbrt(r);
+  const roots = [
+    cleanNumber(m * Math.cos(phi / 3) + shift),
+    cleanNumber(m * Math.cos((phi + 2 * Math.PI) / 3) + shift),
+    cleanNumber(m * Math.cos((phi + 4 * Math.PI) / 3) + shift),
+  ].sort((x, y) => x - y);
+
+  return {
+    kind: 'three-real',
+    roots,
+    summary: `3 nghiệm thực`,
+  };
+}
+
+export function solveLinearSystem2(
+  a1: number,
+  b1: number,
+  c1: number,
+  a2: number,
+  b2: number,
+  c2: number
+): System2Solution {
+  const det = cleanNumber(a1 * b2 - a2 * b1);
+  const detX = cleanNumber(c1 * b2 - c2 * b1);
+  const detY = cleanNumber(a1 * c2 - a2 * c1);
+
+  if (Math.abs(det) > 1e-12) {
+    return {
+      kind: 'unique',
+      det,
+      detX,
+      detY,
+      x: cleanNumber(detX / det),
+      y: cleanNumber(detY / det),
+      summary: 'Hệ có nghiệm duy nhất (D ≠ 0)',
+    };
+  }
+
+  if (Math.abs(detX) <= 1e-12 && Math.abs(detY) <= 1e-12) {
+    return { kind: 'infinite', det: 0, detX: 0, detY: 0, summary: 'Vô số nghiệm (D = Dx = Dy = 0)' };
+  }
+
+  return { kind: 'none', det: 0, detX, detY, summary: 'Vô nghiệm' };
+}
+
+function det3(m: number[][]): number {
+  return (
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+    m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+    m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+  );
+}
+
+export function solveLinearSystem3(rows: number[][]): System3Solution {
+  const A = rows.map((r) => [r[0], r[1], r[2]]);
+  const C = rows.map((r) => r[3]);
+  const D = cleanNumber(det3(A));
+  if (Math.abs(D) <= 1e-12) {
+    return { kind: 'singular', det: 0, summary: 'Vô nghiệm hoặc vô số nghiệm (D = 0)' };
+  }
+  const replaceCol = (col: number) =>
+    A.map((row, i) => row.map((v, j) => (j === col ? C[i] : v)));
+  return {
+    kind: 'unique',
+    det: D,
+    x: cleanNumber(det3(replaceCol(0)) / D),
+    y: cleanNumber(det3(replaceCol(1)) / D),
+    z: cleanNumber(det3(replaceCol(2)) / D),
+    summary: 'Nghiệm duy nhất',
+  };
+}
+
+/**
+ * Solve quadratic inequality ax² + bx + c [op] 0.
+ */
+export function solveQuadraticInequality(
+  a: number,
+  b: number,
+  c: number,
+  op: InequalityOp
+): string {
+  const strict = op === '>' || op === '<';
+  const wantPositive = op === '>' || op === '>=';
+  if (Math.abs(a) < 1e-12) {
+    if (Math.abs(b) < 1e-12) {
+      const ok =
+        op === '>' ? c > 0 : op === '>=' ? c >= 0 : op === '<' ? c < 0 : c <= 0;
+      return ok ? 'Tập nghiệm: Mọi x ∈ ℝ' : 'Vô nghiệm (S = ∅)';
+    }
+    const r = formatCalcNumber(cleanNumber(-c / b));
+    const effectivePos = b > 0 ? wantPositive : !wantPositive;
+    const sym = effectivePos ? (strict ? '>' : '≥') : strict ? '<' : '≤';
+    return `x ${sym} ${r}`;
+  }
+
+  const sol = solveQuadratic(a, b, c);
+  const open = strict ? '(' : '[';
+  const close = strict ? ')' : ']';
+  const sameSign = (a > 0) === wantPositive;
+
+  if (sol.kind === 'complex') {
+    return sameSign ? 'Mọi x ∈ ℝ' : 'Vô nghiệm (S = ∅)';
+  }
+  if (sol.kind === 'double-real' && sol.roots) {
+    const r = formatCalcNumber(sol.roots[0]);
+    if (sameSign) return strict ? `x ≠ ${r}` : 'Mọi x ∈ ℝ';
+    return strict ? 'Vô nghiệm (S = ∅)' : `x = ${r}`;
+  }
+  if (sol.roots && sol.roots.length === 2) {
+    const r1 = formatCalcNumber(sol.roots[0]);
+    const r2 = formatCalcNumber(sol.roots[1]);
+    if (sameSign) {
+      return `x ${strict ? '<' : '≤'} ${r1} hoặc x ${strict ? '>' : '≥'} ${r2}`;
+    }
+    return `x ∈ ${open}${r1}; ${r2}${close}`;
+  }
+  return 'Không xác định';
+}
+
+/**
+ * Numerical equation solver (Newton) for SOLVE button.
+ */
+export function solveEquationNumerical(
+  equation: string,
+  guess: number,
+  angleUnit: AngleUnit
+): EvalResult {
+  const parts = equation.split('=');
+  const expr = parts.length === 2 ? `(${parts[0]})-(${parts[1]})` : equation;
+  const f = (x: number) => evaluateExpression(expr, { angleUnit, ans: 0, memory: 0, x });
+
+  let x = Number.isFinite(guess) ? guess : 1;
+  const h = 1e-6;
+  for (let i = 0; i < 60; i += 1) {
+    const fx = f(x);
+    if (!fx.ok || fx.value === undefined) return { ok: false, error: fx.error ?? 'Math ERROR' };
+    if (Math.abs(fx.value) < 1e-10) return { ok: true, value: cleanNumber(x) };
+    const fxh = f(x + h);
+    if (!fxh.ok || fxh.value === undefined) break;
+    const deriv = (fxh.value - fx.value) / h;
+    if (Math.abs(deriv) < 1e-12) {
+      x += 0.37;
+      continue;
+    }
+    const next = x - fx.value / deriv;
+    if (!Number.isFinite(next)) break;
+    if (Math.abs(next - x) < 1e-11) {
+      const check = f(next);
+      if (check.ok && Math.abs(check.value ?? 1) < 1e-6) {
+        return { ok: true, value: cleanNumber(next) };
+      }
+      break;
+    }
+    x = next;
+  }
+  return { ok: false, error: 'Không tìm được nghiệm' };
+}
+
+/**
+ * Definite integral via Composite Simpson's rule.
+ */
+export function computeIntegral(
+  expr: string,
+  a: number,
+  b: number,
+  angleUnit: AngleUnit
+): EvalResult {
+  const n = 200; // even
+  const h = (b - a) / n;
+  const f = (x: number) => evaluateExpression(expr, { angleUnit, ans: 0, memory: 0, x });
+  const fa = f(a);
+  const fb = f(b);
+  if (!fa.ok || !fb.ok || fa.value === undefined || fb.value === undefined) {
+    return { ok: false, error: 'Math ERROR' };
+  }
+  let sum = fa.value + fb.value;
+  for (let i = 1; i < n; i += 1) {
+    const fi = f(a + i * h);
+    if (!fi.ok || fi.value === undefined) return { ok: false, error: 'Math ERROR' };
+    sum += (i % 2 === 0 ? 2 : 4) * fi.value;
+  }
+  return { ok: true, value: cleanNumber((sum * h) / 3) };
+}
+
+/**
+ * Central-difference numerical derivative d/dx at x0.
+ */
+export function computeDerivative(
+  expr: string,
+  x0: number,
+  angleUnit: AngleUnit
+): EvalResult {
+  const h = 1e-5;
+  const f1 = evaluateExpression(expr, { angleUnit, ans: 0, memory: 0, x: x0 + h });
+  const f2 = evaluateExpression(expr, { angleUnit, ans: 0, memory: 0, x: x0 - h });
+  if (!f1.ok || !f2.ok || f1.value === undefined || f2.value === undefined) {
+    return { ok: false, error: 'Math ERROR' };
+  }
+  return { ok: true, value: cleanNumber((f1.value - f2.value) / (2 * h)) };
+}
+
+/**
+ * Base-N conversion utilities (32-bit signed/unsigned display).
+ */
+export type BaseMode = 'DEC' | 'HEX' | 'BIN' | 'OCT';
+export const BASE_RADIX: Record<BaseMode, number> = { DEC: 10, HEX: 16, BIN: 2, OCT: 8 };
+
+export function parseBaseInput(raw: string, base: BaseMode): number | null {
+  const cleaned = raw.trim().toUpperCase().replace(/\s+/g, '');
+  if (!cleaned) return 0;
+  const pattern =
+    base === 'DEC'
+      ? /^-?[0-9]+$/
+      : base === 'HEX'
+        ? /^[0-9A-F]+$/
+        : base === 'BIN'
+          ? /^[01]+$/
+          : /^[0-7]+$/;
+  if (!pattern.test(cleaned)) return null;
+  const n = parseInt(cleaned, BASE_RADIX[base]);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+export function formatBase(val: number, base: BaseMode): string {
+  if (!Number.isFinite(val)) return 'Math ERROR';
+  const intVal = Math.trunc(val);
+  if (base === 'DEC') return String(intVal);
+  const unsigned = intVal < 0 ? intVal >>> 0 : intVal;
+  return unsigned.toString(BASE_RADIX[base]).toUpperCase();
+}
+
+/**
+ * Verify boolean expression (e.g., "2+3=5", "sqrt(16)>=4", "sin(30)≠0.5").
+ */
+export function verifyStatement(raw: string, angleUnit: AngleUnit): { ok: boolean; result?: boolean; lhs?: number; rhs?: number; error?: string } {
+  const normalized = raw.replace(/≠/g, '!=').replace(/≤/g, '<=').replace(/≥/g, '>=');
+  const match = normalized.match(/^(.+?)(!=|<=|>=|=|<|>)(.+)$/);
+  if (!match) {
+    return { ok: false, error: 'Nhập dạng A=B, A<B, A≥B...' };
+  }
+  const [, leftRaw, op, rightRaw] = match;
+  const l = evaluateExpression(leftRaw, { angleUnit, ans: 0, memory: 0 });
+  const r = evaluateExpression(rightRaw, { angleUnit, ans: 0, memory: 0 });
+  if (!l.ok || !r.ok || l.value === undefined || r.value === undefined) {
+    return { ok: false, error: 'Syntax ERROR' };
+  }
+  const eps = 1e-9;
+  const diff = l.value - r.value;
+  let result = false;
+  if (op === '=') result = Math.abs(diff) <= eps;
+  else if (op === '!=') result = Math.abs(diff) > eps;
+  else if (op === '<') result = diff < -eps;
+  else if (op === '<=') result = diff <= eps;
+  else if (op === '>') result = diff > eps;
+  else if (op === '>=') result = diff >= -eps;
+  return { ok: true, result, lhs: l.value, rhs: r.value };
+}
+
+/**
+ * Generate table of values f(x) from start to end with step.
+ */
+export function buildFunctionTable(
+  expr: string,
+  start: number,
+  end: number,
+  step: number,
+  angleUnit: AngleUnit
+): { ok: boolean; rows: { x: number; fx: string }[]; error?: string } {
+  if (!expr.trim()) return { ok: false, rows: [], error: 'Chưa nhập hàm f(x)' };
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(step) || step <= 0) {
+    return { ok: false, rows: [], error: 'Step phải > 0' };
+  }
+  const rows: { x: number; fx: string }[] = [];
+  const maxRows = 41;
+  for (let i = 0; i < maxRows; i += 1) {
+    const x = cleanNumber(start + i * step);
+    if (x > end + 1e-9) break;
+    const res = evaluateExpression(expr, { angleUnit, ans: 0, memory: 0, x });
+    rows.push({ x, fx: res.ok && res.value !== undefined ? formatCalcNumber(res.value) : 'ERROR' });
+  }
+  return { ok: true, rows };
+}
+
+/**
+ * Extract used variable names (A–F, x, y, M) from an expression for the CALC prompt.
+ */
+export function extractVariables(rawExpr: string): VarName[] {
+  const cleaned = rawExpr
+    .replace(/RanInt#\(/gi, '')
+    .replace(/Ran#/gi, '')
+    .replace(/PreAns/gi, '')
+    .replace(/Ans/gi, '')
+    .replace(/\b(sin|cos|tan|asin|acos|atan|arcsin|arccos|arctan|sqrt|cbrt|log|ln|exp|abs|gcd|lcm|npr|ncr|int|intg|rnd|mod|pol|rec|pi|floor|ceil)\b/gi, '');
+  const found = new Set<VarName>();
+  for (const v of VAR_NAMES) {
+    const regex = v === 'x' || v === 'y' ? new RegExp(`(?<![a-zA-Z])${v}(?![a-zA-Z])`, 'i') : new RegExp(`(?<![a-zA-Z])${v}(?![a-zA-Z])`);
+    if (regex.test(cleaned)) found.add(v);
+  }
+  return VAR_NAMES.filter((v) => found.has(v));
+}
+
+/**
+ * Evaluate multi-statement expressions separated by ':' (e.g., "A=3: B=4: sqrt(A^2+B^2)").
+ */
+export function executeMultiStatement(
+  rawExpr: string,
+  ctx: EvalContext
+): { ok: boolean; value?: number; error?: string; updatedVars: Partial<Record<VarName, number>>; assignedNote?: string } {
+  const statements = rawExpr.split(':').map((s) => s.trim()).filter(Boolean);
+  if (statements.length === 0) return { ok: true, value: 0, updatedVars: {} };
+
+  const localVars: Partial<Record<VarName, number>> = { ...(ctx.vars ?? {}) };
+  let lastVal = ctx.ans;
+  let assignedNote: string | undefined;
+
+  for (const stmt of statements) {
+    const assignMatch = stmt.match(/^([A-FMxy])\s*=\s*(.+)$/);
+    if (assignMatch) {
+      const targetVar = assignMatch[1] as VarName;
+      const rhsRes = evaluateExpression(assignMatch[2], { ...ctx, vars: localVars, ans: lastVal });
+      if (!rhsRes.ok || rhsRes.value === undefined) {
+        return { ok: false, error: rhsRes.error ?? 'Syntax ERROR', updatedVars: localVars };
+      }
+      localVars[targetVar] = rhsRes.value;
+      lastVal = rhsRes.value;
+      assignedNote = `${targetVar} = ${formatCalcNumber(rhsRes.value)}`;
+    } else {
+      const res = evaluateExpression(stmt, { ...ctx, vars: localVars, ans: lastVal });
+      if (!res.ok || res.value === undefined) {
+        return { ok: false, error: res.error ?? 'Syntax ERROR', updatedVars: localVars };
+      }
+      lastVal = res.value;
+    }
+  }
+
+  return { ok: true, value: cleanNumber(lastVal), updatedVars: localVars, assignedNote };
+}
+
+export interface ScientificConstant {
+  symbol: string;
+  name: string;
+  value: string;
+  unit: string;
+}
+
+export const SCIENTIFIC_CONSTANTS: ScientificConstant[] = [
+  { symbol: 'π', name: 'Số Pi', value: '3.14159265359', unit: '' },
+  { symbol: 'e', name: 'Số Euler', value: '2.71828182846', unit: '' },
+  { symbol: 'g', name: 'Gia tốc trọng trường', value: '9.80665', unit: 'm/s²' },
+  { symbol: 'c', name: 'Tốc độ ánh sáng', value: '299792458', unit: 'm/s' },
+  { symbol: 'h', name: 'Hằng số Planck', value: '6.62607015e-34', unit: 'J·s' },
+  { symbol: 'Nₐ', name: 'Hằng số Avogadro', value: '6.02214076e23', unit: 'mol⁻¹' },
+  { symbol: 'R', name: 'Hằng số khí lý tưởng', value: '8.314462618', unit: 'J/(mol·K)' },
+  { symbol: 'qₑ', name: 'Điện tích nguyên tố', value: '1.602176634e-19', unit: 'C' },
+  { symbol: 'mₑ', name: 'Khối lượng electron', value: '9.1093837e-31', unit: 'kg' },
+  { symbol: 'Vₘ', name: 'Thể tích mol khí (đkc)', value: '24.79', unit: 'L/mol' },
+];
+
+export interface QuickConversion {
+  label: string;
+  unit: string;
+  convert: (v: number) => number;
+}
+
+export const UNIT_CONVERSIONS: QuickConversion[] = [
+  { label: '°C → °F', unit: '°F', convert: (v) => (v * 9) / 5 + 32 },
+  { label: '°F → °C', unit: '°C', convert: (v) => ((v - 32) * 5) / 9 },
+  { label: 'km/h → m/s', unit: 'm/s', convert: (v) => v / 3.6 },
+  { label: 'm/s → km/h', unit: 'km/h', convert: (v) => v * 3.6 },
+  { label: 'in → cm', unit: 'cm', convert: (v) => v * 2.54 },
+  { label: 'cm → in', unit: 'in', convert: (v) => v / 2.54 },
+  { label: 'atm → kPa', unit: 'kPa', convert: (v) => v * 101.325 },
+  { label: 'cal → J', unit: 'J', convert: (v) => v * 4.184 },
+  { label: 'deg → rad', unit: 'rad', convert: (v) => (v * Math.PI) / 180 },
+  { label: 'rad → deg', unit: '°', convert: (v) => (v * 180) / Math.PI },
+];
+

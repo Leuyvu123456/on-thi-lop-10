@@ -3,6 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BookOpen,
+  Calculator,
   ClipboardCheck,
   Flame,
   Gamepad2,
@@ -17,6 +18,7 @@ import {
   ShieldCheck,
   Sparkles,
   Sun,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -24,6 +26,7 @@ import { AppLogo } from './common/AppLogo';
 import { AISidebar } from './AISidebar';
 import { PomodoroWidget } from './PomodoroWidget';
 import { QuickSearchModal } from './QuickSearchModal';
+import { ScientificCalculator } from './ScientificCalculator';
 import { ToastStack } from './ToastStack';
 
 const NAV_ITEMS = [
@@ -33,6 +36,7 @@ const NAV_ITEMS = [
   { to: '/games', label: 'Vừa học vừa chơi', mobileLabel: 'Chơi học', icon: Gamepad2, end: false },
   { to: '/path', label: 'Lộ trình & Huy hiệu', mobileLabel: 'Lộ trình', icon: Map, end: false },
   { to: '/practice', label: 'Luyện đề', mobileLabel: 'Luyện đề', icon: ClipboardCheck, end: false },
+  { to: '/tools', label: 'Công cụ & Tra cứu', mobileLabel: 'Công cụ', icon: Wrench, end: false },
   { to: '/tutor', label: 'Gia sư AI', mobileLabel: 'Gia sư', icon: MessageSquareText, end: false },
   { to: '/settings', label: 'Tiến độ & Cài đặt', mobileLabel: 'Cài đặt', icon: Settings, end: false },
 ] as const;
@@ -45,7 +49,17 @@ const MOBILE_BOTTOM_ITEMS = [
   NAV_ITEMS[4],
 ] as const;
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({
+  children,
+  calcOpen,
+  onToggleCalc,
+  onCloseCalc,
+}: {
+  children: ReactNode;
+  calcOpen: boolean;
+  onToggleCalc: () => void;
+  onCloseCalc: () => void;
+}) {
   const {
     settings,
     toggleTheme,
@@ -63,6 +77,18 @@ export function AppShell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const stoneCount = effortJar.filter((item) => item.status === 'stone').length;
   const readyChestCount = derived.readyChestIds.length + (derived.dailyMixChestReady ? 1 : 0);
+
+  // Global Alt + C shortcut for Floating Scientific Calculator
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === 'c' || e.key === 'C')) {
+        e.preventDefault();
+        onToggleCalc();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onToggleCalc]);
 
   // Cuộn về đầu trang & batch flush state khi đổi route
   useEffect(() => {
@@ -298,6 +324,22 @@ export function AppShell({ children }: { children: ReactNode }) {
               <Search className="w-4 h-4" />
             </button>
 
+            <button
+              type="button"
+              onClick={onToggleCalc}
+              aria-label="Mở máy tính khoa học ONTHI-10 (Alt+C)"
+              aria-pressed={calcOpen}
+              title="Máy tính khoa học (Alt+C)"
+              className={`inline-flex items-center justify-center gap-1.5 h-11 sm:h-9 px-3 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-95 ${
+                calcOpen
+                  ? 'border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#A5B4FC] dark:border-[#6366F1]'
+                  : 'border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0B0F19] text-[#374151] dark:text-[#CBD5E1] hover:border-[#4F46E5]/50'
+              }`}
+            >
+              <Calculator className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Máy tính</span>
+            </button>
+
             <div className="hidden sm:block">
               <PomodoroWidget />
             </div>
@@ -372,6 +414,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <AISidebar />
       <QuickSearchModal />
+      <ScientificCalculator open={calcOpen} onClose={onCloseCalc} />
       <ToastStack />
     </div>
   );
