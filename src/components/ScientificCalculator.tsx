@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { Calculator, Minus, X } from 'lucide-react';
 import {
   AngleUnit,
   BaseMode,
+  ComplexVal,
   InequalityOp,
   SCIENTIFIC_CONSTANTS,
   UNIT_CONVERSIONS,
@@ -12,71 +14,113 @@ import {
   cleanNumber,
   computeDerivative,
   computeIntegral,
+  evaluateComplexExpression,
   evaluateExpression,
   executeMultiStatement,
-  extractVariables,
   factorizeInteger,
   formatBase,
   formatCalcNumber,
+  formatComplex,
+  formatComplexPolar,
   formatDMS,
   formatENG,
   parseBaseInput,
   solveCubic,
   solveEquationNumerical,
-  solveLinearSystem2,
-  solveLinearSystem3,
+  solveLinearSystemN,
   solveQuadratic,
   solveQuadraticInequality,
+  solveQuartic,
   toFractionString,
   toMixedFractionString,
-  verifyStatement,
 } from '../utils/calcEngine';
+import {
+  ClassWizMenuIcon,
+  KeyFraction,
+  KeyIntegral,
+  KeyLogBase,
+  KeyPowerBox,
+  KeySqrt,
+  LegendAngle,
+  LegendApprox,
+  LegendCubeRootBox,
+  LegendNthRootBox,
+  LegendPower10Box,
+  LegendPowerEBox,
+  type MenuIconKind,
+} from './calc/CalcIcons';
+import { NaturalMathExpr, NaturalMathResult } from './calc/NaturalMathDisplay';
+import {
+  type ContainerKind,
+  type CursorState,
+  type ExprNode,
+  ROOT_CURSOR,
+  astToDisplayText,
+  astToExpression,
+  cloneAst,
+  deleteAtCursor,
+  hasIntegralNode,
+  insertBasePowerBoxAtCursor,
+  insertContainerAtCursor,
+  insertFractionAtCursor,
+  insertPrefilledPowerAtCursor,
+  insertTokenAtCursor,
+  isAstEmpty,
+  moveCursor,
+  resolveIntegralsInExpr,
+  stringToNodes,
+  toExactRadicalString,
+} from '../utils/mathAst';
 
-export type CalcMode =
-  | 'COMP'
-  | 'MENU'
+type ScreenMode =
+  | 'OFF'
+  | 'CALC'
   | 'COMPLEX'
   | 'BASE'
   | 'MATRIX'
   | 'VECTOR'
   | 'STATS'
   | 'DIST'
+  | 'SPREADSHEET'
   | 'TABLE'
   | 'EQN'
   | 'INEQ'
-  | 'VERIFY'
   | 'RATIO'
-  | 'INT'
-  | 'DERIV'
+  | 'MENU'
+  | 'SETUP'
   | 'OPTN'
   | 'RCL'
   | 'CONST'
   | 'CONV'
-  | 'CALC_VAR'
-  | 'RESET';
+  | 'RESET'
+  | 'INT'
+  | 'DERIV';
 
-type EqnSubMode = 'MENU' | 'SYS2' | 'SYS3' | 'POLY2' | 'POLY3';
 type DisplayFormat = 'DEC' | 'FRAC' | 'MIXED' | 'DMS' | 'ENG' | 'FACT';
+type EqnStep = 'TYPE' | 'DIM' | 'GRID' | 'RESULT';
+type EqnType = 'SYS' | 'POLY';
+type IneqStep = 'SIGN' | 'GRID' | 'RESULT';
+type TableStep = 'FX' | 'GX' | 'RANGE' | 'VIEW';
 
 interface MenuEntry {
   key: string;
   label: string;
-  mode: CalcMode;
-  icon: 'calc' | 'complex' | 'base' | 'matrix' | 'vector' | 'stats' | 'dist' | 'table' | 'eqn' | 'ineq' | 'verify' | 'ratio';
+  mode: ScreenMode;
+  icon: MenuIconKind;
 }
 
 const MENU_ITEMS: MenuEntry[] = [
-  { key: '1', label: 'Calculate', mode: 'COMP', icon: 'calc' },
+  { key: '1', label: 'Calculate', mode: 'CALC', icon: 'calc' },
   { key: '2', label: 'Complex', mode: 'COMPLEX', icon: 'complex' },
   { key: '3', label: 'Base-N', mode: 'BASE', icon: 'base' },
   { key: '4', label: 'Matrix', mode: 'MATRIX', icon: 'matrix' },
   { key: '5', label: 'Vector', mode: 'VECTOR', icon: 'vector' },
   { key: '6', label: 'Statistics', mode: 'STATS', icon: 'stats' },
   { key: '7', label: 'Distribution', mode: 'DIST', icon: 'dist' },
-  { key: '8', label: 'Table', mode: 'TABLE', icon: 'table' },
-  { key: '9', label: 'Equation/Func', mode: 'EQN', icon: 'eqn' },
-  { key: 'A', label: 'Inequality', mode: 'INEQ', icon: 'ineq' },
-  { key: 'B', label: 'Verify', mode: 'VERIFY', icon: 'verify' },
+  { key: '8', label: 'Spreadsheet', mode: 'SPREADSHEET', icon: 'spreadsheet' },
+  { key: '9', label: 'Table', mode: 'TABLE', icon: 'table' },
+  { key: 'A', label: 'Equation/Func', mode: 'EQN', icon: 'eqn' },
+  { key: 'B', label: 'Inequality', mode: 'INEQ', icon: 'ineq' },
   { key: 'C', label: 'Ratio', mode: 'RATIO', icon: 'ratio' },
 ];
 
@@ -101,13 +145,25 @@ interface PersistedCalcState {
 }
 
 const STORAGE_KEY = 'onthi10_calc_v2';
-const CALC_WIDTH = 400;
+const CHASSIS_W = 330;
+const CHASSIS_H = 705;
+
+function getScaleForViewport(): number {
+  if (typeof window === 'undefined') return 1;
+  const maxH = window.innerHeight - 20;
+  const maxW = window.innerWidth - 16;
+  return Math.min(1, maxH / CHASSIS_H, maxW / CHASSIS_W);
+}
 
 function getInitialPos(): { x: number; y: number } {
-  if (typeof window === 'undefined') return { x: 24, y: 64 };
-  const x = Math.max(8, window.innerWidth - CALC_WIDTH - 24);
-  const y = Math.max(12, Math.min(64, window.innerHeight - 670));
-  return { x, y };
+  if (typeof window === 'undefined') return { x: 24, y: 12 };
+  const scale = getScaleForViewport();
+  const w = CHASSIS_W * scale;
+  const h = CHASSIS_H * scale;
+  return {
+    x: Math.max(8, window.innerWidth - w - 20),
+    y: Math.max(10, Math.round((window.innerHeight - h) / 2)),
+  };
 }
 
 function loadCalcState(): PersistedCalcState {
@@ -127,9 +183,6 @@ function loadCalcState(): PersistedCalcState {
       };
     }
     const parsed = JSON.parse(raw) as Partial<PersistedCalcState>;
-    const effectiveWidth = typeof window !== 'undefined' ? Math.min(CALC_WIDTH, window.innerWidth - 16) : CALC_WIDTH;
-    const maxX = typeof window !== 'undefined' ? Math.max(8, window.innerWidth - effectiveWidth - 8) : 1000;
-    const maxY = typeof window !== 'undefined' ? Math.max(8, window.innerHeight - 120) : 800;
     const loadedVars: CalcVars = { ...DEFAULT_VARS };
     if (parsed.vars && typeof parsed.vars === 'object') {
       for (const k of VAR_NAMES) {
@@ -139,10 +192,15 @@ function loadCalcState(): PersistedCalcState {
     }
     const memVal = typeof parsed.memory === 'number' && Number.isFinite(parsed.memory) ? parsed.memory : 0;
     loadedVars.M = typeof parsed.vars?.M === 'number' && Number.isFinite(parsed.vars.M) ? parsed.vars.M : memVal;
+    const scale = getScaleForViewport();
+    const maxX = typeof window !== 'undefined' ? Math.max(8, window.innerWidth - CHASSIS_W * scale - 8) : 1000;
+    const maxY = typeof window !== 'undefined' ? Math.max(8, window.innerHeight - CHASSIS_H * scale - 8) : 800;
+    const angle: AngleUnit =
+      parsed.angleUnit === 'RAD' ? 'RAD' : parsed.angleUnit === 'GRAD' ? 'GRAD' : 'DEG';
     return {
       x: typeof parsed.x === 'number' ? Math.min(maxX, Math.max(8, parsed.x)) : def.x,
       y: typeof parsed.y === 'number' ? Math.min(maxY, Math.max(8, parsed.y)) : def.y,
-      angleUnit: parsed.angleUnit === 'RAD' ? 'RAD' : 'DEG',
+      angleUnit: angle,
       ans: typeof parsed.ans === 'number' && Number.isFinite(parsed.ans) ? parsed.ans : 0,
       preAns: typeof parsed.preAns === 'number' && Number.isFinite(parsed.preAns) ? parsed.preAns : 0,
       memory: memVal,
@@ -163,33 +221,6 @@ function loadCalcState(): PersistedCalcState {
   }
 }
 
-function formatExprForDisplay(expr: string): string {
-  return expr
-    .replace(/\*/g, '×')
-    .replace(/\//g, '÷')
-    .replace(/sqrt\(/g, '√(')
-    .replace(/cbrt\(/g, '∛(')
-    .replace(/asin\(/g, 'sin⁻¹(')
-    .replace(/acos\(/g, 'cos⁻¹(')
-    .replace(/atan\(/g, 'tan⁻¹(')
-    .replace(/pi/g, 'π');
-}
-
-function renderNaturalExpr(expr: string, cursor: number, showCursor: boolean) {
-  const before = formatExprForDisplay(expr.slice(0, cursor));
-  const after = formatExprForDisplay(expr.slice(cursor));
-  return (
-    <span className="whitespace-pre font-mono tracking-tight">
-      {before || (!after && !showCursor ? '0' : '')}
-      {showCursor && (
-        <span className="inline-block w-[2px] h-[1.05em] bg-[#142013] align-middle mx-[0.5px] animate-pulse" />
-      )}
-      {after}
-    </span>
-  );
-}
-
-/** Normal CDF approximation (Abramowitz & Stegun) for Mode 7 Distribution */
 function normalCDF(z: number): number {
   const t = 1 / (1 + 0.2316419 * Math.abs(z));
   const d = 0.39894228 * Math.exp((-z * z) / 2);
@@ -202,6 +233,12 @@ function normalPDF(z: number): number {
   return Math.exp((-z * z) / 2) / Math.sqrt(2 * Math.PI);
 }
 
+interface ResultPage {
+  label: string;
+  value: string;
+  numeric?: number;
+}
+
 interface ScientificCalculatorProps {
   open: boolean;
   onClose: () => void;
@@ -212,92 +249,134 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
 
   const [minimized, setMinimized] = useState(false);
   const [pos, setPos] = useState({ x: initial.x, y: initial.y });
-  const [mode, setMode] = useState<CalcMode>('COMP');
+  const [scale, setScale] = useState(() => getScaleForViewport());
+
+  // Core ClassWiz state
+  const [mode, setMode] = useState<ScreenMode>('CALC');
+  const [prevAppMode, setPrevAppMode] = useState<ScreenMode>('CALC');
   const [menuIndex, setMenuIndex] = useState(0);
   const [angleUnit, setAngleUnit] = useState<AngleUnit>(initial.angleUnit);
   const [shift, setShift] = useState(false);
   const [alpha, setAlpha] = useState(false);
   const [stoPending, setStoPending] = useState(false);
+  const [rclActive, setRclActive] = useState(false);
+  const [insMode, setInsMode] = useState(false);
 
-  // COMP state
-  const [expr, setExpr] = useState('');
-  const [prevExprUndo, setPrevExprUndo] = useState<string>('');
-  const [cursor, setCursor] = useState(0);
+  // Mode 1 (CALC) & Mode 2 (COMPLEX) recursive Math AST state (starts completely blank!)
+  const [ast, setAst] = useState<ExprNode[]>([]);
+  const [cursor, setCursor] = useState<CursorState>(ROOT_CURSOR);
+  const [undoSnapshot, setUndoSnapshot] = useState<{ ast: ExprNode[]; cursor: CursorState }>({
+    ast: [],
+    cursor: ROOT_CURSOR,
+  });
+  const [resultText, setResultText] = useState<string | null>(null);
   const [lastValue, setLastValue] = useState<number>(initial.ans);
-  const [resultText, setResultText] = useState<string>(formatCalcNumber(initial.ans));
+  const [lastExactText, setLastExactText] = useState<string | null>(null);
+  const [lastComplex, setLastComplex] = useState<ComplexVal>({ re: 0, im: 0 });
+  const [cplxPolar, setCplxPolar] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [displayFmt, setDisplayFmt] = useState<DisplayFormat>('DEC');
   const [ans, setAns] = useState<number>(initial.ans);
   const [preAns, setPreAns] = useState<number>(initial.preAns);
   const [vars, setVars] = useState<CalcVars>(initial.vars);
   const [history, setHistory] = useState<HistoryItem[]>(initial.history);
-  const [historyIdx, setHistoryIdx] = useState<number>(-1);
+  const [historyIdx, setHistoryIdx] = useState(-1);
   const [justEvaluated, setJustEvaluated] = useState(false);
-  const [optnNote, setOptnNote] = useState<string | null>(null);
+  const [toastLine, setToastLine] = useState<string | null>(null);
+  const [lcdArrows, setLcdArrows] = useState({ up: false, down: false, left: false, right: false });
 
-  // CALC variable prompt inputs
-  const [calcDraftVars, setCalcDraftVars] = useState<Partial<Record<VarName, string>>>({});
-  const [calcVarResult, setCalcVarResult] = useState<string | null>(null);
-
-  // Mode 2: Complex
-  const [cplx, setCplx] = useState({ a: '3', b: '4', c: '1', d: '-2', op: '+' as '+' | '-' | '×' | '÷' });
+  const lcdViewportRef = useRef<HTMLDivElement | null>(null);
+  const cursorRef = useRef<HTMLSpanElement | null>(null);
 
   // Mode 3: Base-N
   const [baseMode, setBaseMode] = useState<BaseMode>('DEC');
-  const [baseInput, setBaseInput] = useState('255');
-  const [baseOp, setBaseOp] = useState<'NONE' | 'AND' | 'OR' | 'XOR'>('NONE');
-  const [baseInput2, setBaseInput2] = useState('15');
+  const [baseExpr, setBaseExpr] = useState('');
+  const [baseResult, setBaseResult] = useState<string | null>(null);
 
-  // Mode 4: Matrix 2x2
-  const [mat, setMat] = useState({ a: '2', b: '1', c: '3', d: '4' });
+  // Mode 4: Matrix 2×2
+  const [matCells, setMatCells] = useState<string[]>(['0', '0', '0', '0']);
+  const [matCursor, setMatCursor] = useState(0);
+  const [matEditBuf, setMatEditBuf] = useState('');
+  const [matEditing, setMatEditing] = useState(false);
+  const [matPages, setMatPages] = useState<ResultPage[] | null>(null);
+  const [matPageIdx, setMatPageIdx] = useState(0);
 
-  // Mode 5: Vector 3D
-  const [vec, setVec] = useState({ ax: '1', ay: '2', az: '3', bx: '4', by: '-1', bz: '2' });
+  // Mode 5: Vector 3D (u, v)
+  const [vecCells, setVecCells] = useState<string[]>(['0', '0', '0', '0', '0', '0']);
+  const [vecCursor, setVecCursor] = useState(0);
+  const [vecEditBuf, setVecEditBuf] = useState('');
+  const [vecEditing, setVecEditing] = useState(false);
+  const [vecPages, setVecPages] = useState<ResultPage[] | null>(null);
+  const [vecPageIdx, setVecPageIdx] = useState(0);
 
-  // Mode 6: Statistics
-  const [statsInput, setStatsInput] = useState('7, 8, 8.5, 9, 7.5');
+  // Mode 6: Statistics (x list)
+  const [statRows, setStatRows] = useState<string[]>(['0', '0', '0', '0', '0']);
+  const [statCursor, setStatCursor] = useState(0);
+  const [statEditBuf, setStatEditBuf] = useState('');
+  const [statEditing, setStatEditing] = useState(false);
+  const [statPages, setStatPages] = useState<ResultPage[] | null>(null);
+  const [statPageIdx, setStatPageIdx] = useState(0);
 
-  // Mode 7: Distribution
-  const [zScore, setZScore] = useState('1.96');
+  // Mode 7: Distribution Normal CD / PD
+  const [distBuf, setDistBuf] = useState('');
+  const [distPages, setDistPages] = useState<ResultPage[] | null>(null);
+  const [distPageIdx, setDistPageIdx] = useState(0);
 
-  // Mode 8: Table
-  const [tblExpr, setTblExpr] = useState('x^2-2x');
-  const [tblStart, setTblStart] = useState('-1');
-  const [tblEnd, setTblEnd] = useState('4');
-  const [tblStep, setTblStep] = useState('1');
+  // Mode 8: Spreadsheet (3 cols × 4 rows)
+  const [sheetCells, setSheetCells] = useState<string[]>(Array(12).fill(''));
+  const [sheetCursor, setSheetCursor] = useState(0);
+  const [sheetEditBuf, setSheetEditBuf] = useState('');
+  const [sheetEditing, setSheetEditing] = useState(false);
 
-  // Mode 9: Equation / Func
-  const [eqnSub, setEqnSub] = useState<EqnSubMode>('MENU');
-  const [poly2, setPoly2] = useState({ a: '1', b: '-5', c: '6' });
-  const [poly3, setPoly3] = useState({ a: '1', b: '-6', c: '11', d: '-6' });
-  const [sys2, setSys2] = useState({ a1: '2', b1: '1', c1: '5', a2: '1', b2: '-1', c2: '1' });
-  const [sys3, setSys3] = useState<string[][]>([
-    ['1', '1', '1', '6'],
-    ['2', '-1', '1', '3'],
-    ['1', '2', '-1', '2'],
-  ]);
+  // Mode 9: Table f(x), g(x)
+  const [tblStep, setTblStep] = useState<TableStep>('FX');
+  const [tblFx, setTblFx] = useState('');
+  const [tblGx, setTblGx] = useState('');
+  const [tblRange, setTblRange] = useState<string[]>(['1', '5', '1']);
+  const [tblRangeIdx, setTblRangeIdx] = useState(0);
+  const [tblEditBuf, setTblEditBuf] = useState('');
+  const [tblScroll, setTblScroll] = useState(0);
 
-  // Mode A: Inequality
-  const [ineq, setIneq] = useState<{ a: string; b: string; c: string; op: InequalityOp }>({
-    a: '1',
-    b: '-5',
-    c: '6',
-    op: '<',
-  });
+  // Mode A: Equation / Func
+  const [eqnStep, setEqnStep] = useState<EqnStep>('TYPE');
+  const [eqnType, setEqnType] = useState<EqnType>('POLY');
+  const [eqnDim, setEqnDim] = useState<number>(2);
+  const [eqnCells, setEqnCells] = useState<string[]>(['0', '0', '0']);
+  const [eqnCursor, setEqnCursor] = useState(0);
+  const [eqnEditBuf, setEqnEditBuf] = useState('');
+  const [eqnEditing, setEqnEditing] = useState(false);
+  const [eqnPages, setEqnPages] = useState<ResultPage[]>([]);
+  const [eqnPageIdx, setEqnPageIdx] = useState(0);
 
-  // Mode B: Verify
-  const [verifyExpr, setVerifyExpr] = useState('sin(30)=1/2');
-  const [verifyOut, setVerifyOut] = useState<string | null>(null);
+  // Mode B: Inequality (degree 2)
+  const [ineqStep, setIneqStep] = useState<IneqStep>('SIGN');
+  const [ineqOp, setIneqOp] = useState<InequalityOp>('>');
+  const [ineqCells, setIneqCells] = useState<string[]>(['0', '0', '0']);
+  const [ineqCursor, setIneqCursor] = useState(0);
+  const [ineqEditBuf, setIneqEditBuf] = useState('');
+  const [ineqEditing, setIneqEditing] = useState(false);
+  const [ineqResult, setIneqResult] = useState('');
 
-  // Mode C: Ratio (A : B = X : D)
-  const [ratio, setRatio] = useState({ a: '3', b: '4', d: '12' });
+  // Mode C: Ratio (a : b = X : d)
+  const [ratioCells, setRatioCells] = useState<string[]>(['0', '0', '0']);
+  const [ratioCursor, setRatioCursor] = useState(0);
+  const [ratioEditBuf, setRatioEditBuf] = useState('');
+  const [ratioEditing, setRatioEditing] = useState(false);
+  const [ratioResult, setRatioResult] = useState<string | null>(null);
 
-  // Integral / Derivative mini modes
-  const [calcExpr, setCalcExpr] = useState('x^2');
-  const [calcA, setCalcA] = useState('0');
-  const [calcB, setCalcB] = useState('3');
-  const [calcX0, setCalcX0] = useState('2');
-  const [calcOut, setCalcOut] = useState<string | null>(null);
+  // Integral / Derivative keypad-driven prompts
+  const [intStep, setIntStep] = useState<'FX' | 'A' | 'B' | 'RES'>('FX');
+  const [intFx, setIntFx] = useState('');
+  const [intA, setIntA] = useState('');
+  const [intB, setIntB] = useState('');
+  const [intOut, setIntOut] = useState('');
+  const [derivStep, setDerivStep] = useState<'FX' | 'X0' | 'RES'>('FX');
+  const [derivFx, setDerivFx] = useState('');
+  const [derivX0, setDerivX0] = useState('');
+  const [derivOut, setDerivOut] = useState('');
+
+  // Scroll cursor for list screens (OPTN, CONST, CONV, RCL, SETUP)
+  const [listScroll, setListScroll] = useState(0);
 
   const memory = vars.M;
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
@@ -316,16 +395,17 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
   }, [pos, angleUnit, ans, preAns, vars, history]);
 
   useEffect(() => {
     const onResize = () => {
-      const effectiveWidth = Math.min(CALC_WIDTH, window.innerWidth - 16);
+      const nextScale = getScaleForViewport();
+      setScale(nextScale);
       setPos((prev) => ({
-        x: Math.max(8, Math.min(prev.x, Math.max(8, window.innerWidth - effectiveWidth - 8))),
-        y: Math.max(8, Math.min(prev.y, Math.max(8, window.innerHeight - 90))),
+        x: Math.max(8, Math.min(prev.x, Math.max(8, window.innerWidth - CHASSIS_W * nextScale - 8))),
+        y: Math.max(8, Math.min(prev.y, Math.max(8, window.innerHeight - CHASSIS_H * nextScale - 8))),
       }));
     };
     window.addEventListener('resize', onResize);
@@ -333,8 +413,8 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
   }, []);
 
   const flashNote = useCallback((msg: string) => {
-    setOptnNote(msg);
-    window.setTimeout(() => setOptnNote((cur) => (cur === msg ? null : cur)), 2000);
+    setToastLine(msg);
+    window.setTimeout(() => setToastLine((cur) => (cur === msg ? null : cur)), 1400);
   }, []);
 
   const clearModifiers = useCallback(() => {
@@ -343,11 +423,232 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     setStoPending(false);
   }, []);
 
+  const enterAppMode = useCallback(
+    (target: ScreenMode) => {
+      clearModifiers();
+      setErrorText(null);
+      setToastLine(null);
+      setRclActive(false);
+      setListScroll(0);
+
+      if (target === 'CALC' || target === 'COMPLEX') {
+        setPrevAppMode(target);
+        setMode(target);
+        setAst([]);
+        setCursor(ROOT_CURSOR);
+        setResultText(null);
+        setLastExactText(null);
+        setJustEvaluated(false);
+        setDisplayFmt('DEC');
+        setCplxPolar(false);
+        return;
+      }
+      if (target === 'BASE') {
+        setPrevAppMode('BASE');
+        setMode('BASE');
+        setBaseExpr('');
+        setBaseResult(null);
+        return;
+      }
+      if (target === 'MATRIX') {
+        setPrevAppMode('MATRIX');
+        setMode('MATRIX');
+        setMatPages(null);
+        setMatEditing(false);
+        setMatEditBuf('');
+        setMatCursor(0);
+        return;
+      }
+      if (target === 'VECTOR') {
+        setPrevAppMode('VECTOR');
+        setMode('VECTOR');
+        setVecPages(null);
+        setVecEditing(false);
+        setVecEditBuf('');
+        setVecCursor(0);
+        return;
+      }
+      if (target === 'STATS') {
+        setPrevAppMode('STATS');
+        setMode('STATS');
+        setStatPages(null);
+        setStatEditing(false);
+        setStatEditBuf('');
+        setStatCursor(0);
+        return;
+      }
+      if (target === 'DIST') {
+        setPrevAppMode('DIST');
+        setMode('DIST');
+        setDistPages(null);
+        setDistBuf('');
+        return;
+      }
+      if (target === 'SPREADSHEET') {
+        setPrevAppMode('SPREADSHEET');
+        setMode('SPREADSHEET');
+        setSheetEditing(false);
+        setSheetEditBuf('');
+        return;
+      }
+      if (target === 'TABLE') {
+        setPrevAppMode('TABLE');
+        setMode('TABLE');
+        setTblStep('FX');
+        setTblEditBuf(tblFx);
+        setTblScroll(0);
+        return;
+      }
+      if (target === 'EQN') {
+        setPrevAppMode('EQN');
+        setMode('EQN');
+        setEqnStep('TYPE');
+        setEqnPages([]);
+        setEqnPageIdx(0);
+        setEqnEditing(false);
+        setEqnEditBuf('');
+        return;
+      }
+      if (target === 'INEQ') {
+        setPrevAppMode('INEQ');
+        setMode('INEQ');
+        setIneqStep('SIGN');
+        setIneqResult('');
+        setIneqEditing(false);
+        setIneqEditBuf('');
+        return;
+      }
+      if (target === 'RATIO') {
+        setPrevAppMode('RATIO');
+        setMode('RATIO');
+        setRatioResult(null);
+        setRatioEditing(false);
+        setRatioEditBuf('');
+        setRatioCursor(0);
+        return;
+      }
+      if (target === 'INT') {
+        setMode('INT');
+        setIntStep('FX');
+        setIntFx('');
+        setIntA('');
+        setIntB('');
+        setIntOut('');
+        return;
+      }
+      if (target === 'DERIV') {
+        setMode('DERIV');
+        setDerivStep('FX');
+        setDerivFx('');
+        setDerivX0('');
+        setDerivOut('');
+        return;
+      }
+      setMode(target);
+    },
+    [clearModifiers, tblFx]
+  );
+
+  const openEqnGrid = useCallback((type: EqnType, dim: number) => {
+    setEqnType(type);
+    setEqnDim(dim);
+    const total = type === 'SYS' ? dim * (dim + 1) : dim + 1;
+    setEqnCells(Array(total).fill('0'));
+    setEqnCursor(0);
+    setEqnEditing(false);
+    setEqnEditBuf('');
+    setEqnPages([]);
+    setEqnPageIdx(0);
+    setEqnStep('GRID');
+  }, []);
+
+  const solveEqnFromCells = useCallback(
+    (type: EqnType, dim: number, cells: string[]) => {
+      const nums = cells.map((s) => {
+        const parsed = evaluateExpression(s || '0', { angleUnit, ans, preAns, memory, vars });
+        return parsed.ok && parsed.value !== undefined ? parsed.value : 0;
+      });
+      const pages: ResultPage[] = [];
+
+      if (type === 'SYS') {
+        const rows: number[][] = [];
+        const cols = dim + 1;
+        for (let r = 0; r < dim; r += 1) {
+          rows.push(nums.slice(r * cols, r * cols + cols));
+        }
+        const sol = solveLinearSystemN(rows);
+        const names = ['x', 'y', 'z', 't'];
+        if (sol.kind === 'unique' && sol.values) {
+          sol.values.forEach((v, i) => {
+            pages.push({ label: `${names[i]}=`, value: formatCalcNumber(v), numeric: v });
+          });
+        } else {
+          pages.push({
+            label: '',
+            value: sol.kind === 'infinite' ? 'Vô số nghiệm' : 'Vô nghiệm',
+          });
+        }
+      } else {
+        // POLY degree 2, 3, or 4
+        if (dim === 2) {
+          const [a, b, c] = nums;
+          const sol = solveQuadratic(a, b, c);
+          if (sol.kind === 'two-real' && sol.roots && sol.roots[1] !== undefined) {
+            pages.push({ label: 'x₁=', value: formatCalcNumber(sol.roots[0]), numeric: sol.roots[0] });
+            pages.push({ label: 'x₂=', value: formatCalcNumber(sol.roots[1]), numeric: sol.roots[1] });
+          } else if (sol.kind === 'double-real' && sol.roots) {
+            pages.push({ label: 'x=', value: formatCalcNumber(sol.roots[0]), numeric: sol.roots[0] });
+          } else if (sol.kind === 'complex' && sol.realPart !== undefined && sol.imagPart !== undefined) {
+            const r1 = formatComplex({ re: sol.realPart, im: sol.imagPart });
+            const r2 = formatComplex({ re: sol.realPart, im: -sol.imagPart });
+            pages.push({ label: 'x₁=', value: r1 });
+            pages.push({ label: 'x₂=', value: r2 });
+          } else if (sol.kind === 'linear' && sol.roots) {
+            pages.push({ label: 'x=', value: formatCalcNumber(sol.roots[0]), numeric: sol.roots[0] });
+          } else {
+            pages.push({ label: '', value: sol.kind === 'infinite' ? 'Vô số nghiệm' : 'Vô nghiệm' });
+          }
+          if (sol.vertex && Math.abs(a) > 1e-12) {
+            const tag = a > 0 ? 'Cực tiểu' : 'Cực đại';
+            pages.push({ label: `${tag} x=`, value: formatCalcNumber(sol.vertex.x), numeric: sol.vertex.x });
+            pages.push({ label: `${tag} y=`, value: formatCalcNumber(sol.vertex.y), numeric: sol.vertex.y });
+          }
+        } else if (dim === 3) {
+          const [a, b, c, d] = nums;
+          const sol = solveCubic(a, b, c, d);
+          if (sol.roots.length === 0) {
+            pages.push({ label: '', value: 'Vô nghiệm thực' });
+          } else {
+            sol.roots.forEach((r, i) => {
+              pages.push({ label: `x${i + 1}=`, value: formatCalcNumber(r), numeric: r });
+            });
+          }
+        } else {
+          const [a, b, c, d, e] = nums;
+          const roots = solveQuartic(a, b, c, d, e);
+          if (roots.length === 0) {
+            pages.push({ label: '', value: 'Vô nghiệm thực' });
+          } else {
+            roots.forEach((r, i) => {
+              pages.push({ label: `x${i + 1}=`, value: formatCalcNumber(r), numeric: r });
+            });
+          }
+        }
+      }
+
+      setEqnPages(pages);
+      setEqnPageIdx(0);
+      setEqnStep('RESULT');
+    },
+    [angleUnit, ans, memory, preAns, vars]
+  );
+
   const storeIntoVar = useCallback(
     (varName: VarName) => {
       let targetVal = lastValue;
-      if (mode === 'COMP' && expr.trim() && !justEvaluated && !expr.includes('=')) {
-        const res = executeMultiStatement(expr, { angleUnit, ans, preAns, memory, vars });
+      const rawExpr = astToExpression(ast).trim();
+      if (mode === 'CALC' && rawExpr && !justEvaluated && !rawExpr.includes('=')) {
+        const res = executeMultiStatement(rawExpr, { angleUnit, ans, preAns, memory, vars });
         if (res.ok && res.value !== undefined) {
           targetVal = res.value;
           setLastValue(res.value);
@@ -359,90 +660,450 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       setStoPending(false);
       setShift(false);
       setAlpha(false);
-      setMode('COMP');
-      flashNote(`${formatCalcNumber(targetVal)} → ${varName}`);
+      setRclActive(false);
+      flashNote(`${formatCalcNumber(targetVal)}→${varName}`);
     },
-    [angleUnit, ans, expr, flashNote, justEvaluated, lastValue, memory, mode, preAns, vars]
+    [angleUnit, ans, ast, flashNote, justEvaluated, lastValue, memory, mode, preAns, vars]
   );
 
-  const openMode = useCallback(
-    (target: CalcMode) => {
-      setMode(target);
-      clearModifiers();
-      setErrorText(null);
-      if (target === 'EQN') setEqnSub('MENU');
-      if (target === 'INT') {
-        const r = computeIntegral(calcExpr, Number(calcA), Number(calcB), angleUnit);
-        setCalcOut(r.ok && r.value !== undefined ? formatCalcNumber(r.value) : r.error ?? 'ERROR');
+  // Format exact fraction (den <= 1000) or simplified radical (e.g. 2√2) for Casio Natural Display default
+  const formatDefaultExact = useCallback((val: number): { text: string; fmt: DisplayFormat; exact: string | null } => {
+    if (Number.isInteger(val) || Math.abs(val - Math.round(val)) < 1e-10) {
+      return { text: formatCalcNumber(val), fmt: 'DEC', exact: null };
+    }
+    const frac = toFractionString(val, 1000);
+    if (frac) {
+      return { text: frac, fmt: 'FRAC', exact: frac };
+    }
+    const rad = toExactRadicalString(val);
+    if (rad) {
+      return { text: rad, fmt: 'FRAC', exact: rad };
+    }
+    return { text: formatCalcNumber(val), fmt: 'DEC', exact: null };
+  }, []);
+
+  // Prepare AST base for inserting a new token or container (handles auto-Ans right after '=')
+  const getWorkingAst = useCallback(
+    (replaceAfterEval: boolean): { baseAst: ExprNode[]; baseCursor: CursorState } => {
+      if (justEvaluated) {
+        setJustEvaluated(false);
+        setResultText(null);
+        setLastExactText(null);
+        if (replaceAfterEval) {
+          return { baseAst: [], baseCursor: ROOT_CURSOR };
+        }
+        const ansNode: ExprNode = { id: `ans_${Date.now()}`, type: 'char', value: 'Ans' };
+        return { baseAst: [ansNode], baseCursor: { parentId: 'ROOT', slot: 'main', index: 1 } };
       }
-      if (target === 'DERIV') {
-        const r = computeDerivative(calcExpr, Number(calcX0), angleUnit);
-        setCalcOut(r.ok && r.value !== undefined ? formatCalcNumber(r.value) : r.error ?? 'ERROR');
-      }
-      if (target === 'VERIFY') {
-        const v = verifyStatement(verifyExpr, angleUnit);
-        setVerifyOut(v.ok ? (v.result ? 'True (Đúng)' : 'False (Sai)') : v.error ?? 'ERROR');
-      }
+      return { baseAst: ast, baseCursor: cursor };
     },
-    [angleUnit, calcA, calcB, calcExpr, calcX0, clearModifiers, verifyExpr]
+    [ast, cursor, justEvaluated]
   );
 
+  // Smooth auto-scroll & overflow indicator tracking for LCD viewport
+  useEffect(() => {
+    const vp = lcdViewportRef.current;
+    if (!vp || (mode !== 'CALC' && mode !== 'COMPLEX')) {
+      setLcdArrows({ up: false, down: false, left: false, right: false });
+      return;
+    }
+
+    const updateScrollAndArrows = () => {
+      const cur = cursorRef.current;
+      if (cur) {
+        const vpRect = vp.getBoundingClientRect();
+        const curRect = cur.getBoundingClientRect();
+        const padX = 12;
+        const padY = 6;
+        if (curRect.right > vpRect.right - padX) {
+          vp.scrollLeft += curRect.right - (vpRect.right - padX);
+        } else if (curRect.left < vpRect.left + padX) {
+          vp.scrollLeft -= vpRect.left + padX - curRect.left;
+        }
+        if (curRect.bottom > vpRect.bottom - padY) {
+          vp.scrollTop += curRect.bottom - (vpRect.bottom - padY);
+        } else if (curRect.top < vpRect.top + padY) {
+          vp.scrollTop -= vpRect.top + padY - curRect.top;
+        }
+      }
+      setLcdArrows({
+        up: vp.scrollTop > 1,
+        down: vp.scrollTop + vp.clientHeight < vp.scrollHeight - 1,
+        left: vp.scrollLeft > 1,
+        right: vp.scrollLeft + vp.clientWidth < vp.scrollWidth - 1,
+      });
+    };
+
+    const raf = window.requestAnimationFrame(updateScrollAndArrows);
+    return () => window.cancelAnimationFrame(raf);
+  }, [ast, cursor, justEvaluated, errorText, mode]);
+
+  // Append token to active input buffer depending on current LCD mode
   const insertText = useCallback(
     (token: string, replaceAfterEval = false) => {
+      if (mode === 'OFF') return;
+      clearModifiers();
       setErrorText(null);
-      setShift(false);
-      setAlpha(false);
-      setStoPending(false);
+      setToastLine(null);
 
+      // MENU quick shortcut by pressing 1–9 or A–C
       if (mode === 'MENU') {
         const hit = MENU_ITEMS.find((m) => m.key === token.toUpperCase());
         if (hit) {
-          openMode(hit.mode);
-          return;
+          enterAppMode(hit.mode);
         }
-      }
-      if (mode === 'EQN' && eqnSub === 'MENU') {
-        if (token === '1') return setEqnSub('SYS2');
-        if (token === '2') return setEqnSub('SYS3');
-        if (token === '3') return setEqnSub('POLY2');
-        if (token === '4') return setEqnSub('POLY3');
-      }
-      if (mode === 'VERIFY') {
-        setVerifyExpr((prev) => prev + token);
         return;
-      }
-      if (mode === 'BASE') {
-        setBaseInput((prev) => prev + token.toUpperCase());
-        return;
-      }
-      if (mode !== 'COMP') {
-        setMode('COMP');
       }
 
-      setExpr((prev) => {
-        setPrevExprUndo(prev);
-        if (justEvaluated && replaceAfterEval) {
-          setJustEvaluated(false);
-          setCursor(token.length);
-          return token;
+      // SETUP quick pick
+      if (mode === 'SETUP') {
+        if (token === '1') {
+          setAngleUnit('DEG');
+          enterAppMode(prevAppMode);
+        } else if (token === '2') {
+          setAngleUnit('RAD');
+          enterAppMode(prevAppMode);
+        } else if (token === '3') {
+          setAngleUnit('GRAD');
+          enterAppMode(prevAppMode);
         }
-        if (justEvaluated && !replaceAfterEval) {
-          const nextBase = `Ans${token}`;
-          setJustEvaluated(false);
-          setCursor(nextBase.length);
-          return nextBase;
+        return;
+      }
+
+      // EQN wizard steps
+      if (mode === 'EQN') {
+        if (eqnStep === 'TYPE') {
+          if (token === '1') { setEqnType('SYS'); setEqnStep('DIM'); }
+          if (token === '2') { setEqnType('POLY'); setEqnStep('DIM'); }
+          return;
         }
-        const safeCur = Math.min(Math.max(0, cursor), prev.length);
-        const next = prev.slice(0, safeCur) + token + prev.slice(safeCur);
-        setCursor(safeCur + token.length);
-        return next;
-      });
+        if (eqnStep === 'DIM') {
+          if (token === '2' || token === '3' || token === '4') {
+            openEqnGrid(eqnType, Number(token));
+          }
+          return;
+        }
+        if (eqnStep === 'GRID') {
+          setEqnEditing(true);
+          setEqnEditBuf((b) => b + token);
+          return;
+        }
+        if (eqnStep === 'RESULT') return;
+      }
+
+      // INEQ steps
+      if (mode === 'INEQ') {
+        if (ineqStep === 'SIGN') {
+          if (token === '1') { setIneqOp('>'); setIneqStep('GRID'); setIneqCursor(0); setIneqEditing(false); setIneqEditBuf(''); }
+          if (token === '2') { setIneqOp('<'); setIneqStep('GRID'); setIneqCursor(0); setIneqEditing(false); setIneqEditBuf(''); }
+          if (token === '3') { setIneqOp('>='); setIneqStep('GRID'); setIneqCursor(0); setIneqEditing(false); setIneqEditBuf(''); }
+          if (token === '4') { setIneqOp('<='); setIneqStep('GRID'); setIneqCursor(0); setIneqEditing(false); setIneqEditBuf(''); }
+          return;
+        }
+        if (ineqStep === 'GRID') {
+          setIneqEditing(true);
+          setIneqEditBuf((b) => b + token);
+          return;
+        }
+        return;
+      }
+
+      // RATIO grid
+      if (mode === 'RATIO') {
+        setRatioEditing(true);
+        setRatioEditBuf((b) => b + token);
+        return;
+      }
+
+      // MATRIX grid
+      if (mode === 'MATRIX') {
+        if (matPages) setMatPages(null);
+        setMatEditing(true);
+        setMatEditBuf((b) => b + token);
+        return;
+      }
+
+      // VECTOR grid
+      if (mode === 'VECTOR') {
+        if (vecPages) setVecPages(null);
+        setVecEditing(true);
+        setVecEditBuf((b) => b + token);
+        return;
+      }
+
+      // STATS table
+      if (mode === 'STATS') {
+        if (statPages) setStatPages(null);
+        setStatEditing(true);
+        setStatEditBuf((b) => b + token);
+        return;
+      }
+
+      // DIST
+      if (mode === 'DIST') {
+        if (distPages) setDistPages(null);
+        setDistBuf((b) => b + token);
+        return;
+      }
+
+      // SPREADSHEET
+      if (mode === 'SPREADSHEET') {
+        setSheetEditing(true);
+        setSheetEditBuf((b) => b + token);
+        return;
+      }
+
+      // TABLE
+      if (mode === 'TABLE') {
+        if (tblStep === 'FX' || tblStep === 'GX' || tblStep === 'RANGE') {
+          setTblEditBuf((b) => b + token);
+        }
+        return;
+      }
+
+      // BASE-N
+      if (mode === 'BASE') {
+        setBaseExpr((b) => b + token.toUpperCase());
+        setBaseResult(null);
+        return;
+      }
+
+      // INT / DERIV
+      if (mode === 'INT') {
+        if (intStep === 'FX') setIntFx((s) => s + token);
+        else if (intStep === 'A') setIntA((s) => s + token);
+        else if (intStep === 'B') setIntB((s) => s + token);
+        return;
+      }
+      if (mode === 'DERIV') {
+        if (derivStep === 'FX') setDerivFx((s) => s + token);
+        else if (derivStep === 'X0') setDerivX0((s) => s + token);
+        return;
+      }
+
+      // OPTN / CONST / CONV / RESET quick select
+      if (mode === 'OPTN') {
+        const opts = prevAppMode === 'COMPLEX'
+          ? ['arg(', 'conjg(', 'ReP(', 'ImP(', 'POLAR', 'RECT']
+          : ['GCD(', 'LCM(', 'nPr(', 'nCr(', 'abs(', 'FACT', 'Pol(', 'Rec(', 'mod('];
+        const idx = Number(token) - 1;
+        if (idx >= 0 && idx < opts.length) {
+          const picked = opts[idx];
+          if (picked === 'POLAR') {
+            setCplxPolar(true);
+            setResultText(formatComplexPolar(lastComplex, angleUnit));
+            setMode('COMPLEX');
+          } else if (picked === 'RECT') {
+            setCplxPolar(false);
+            setResultText(formatComplex(lastComplex));
+            setMode('COMPLEX');
+          } else if (picked === 'FACT') {
+            const f = factorizeInteger(lastValue);
+            setMode('CALC');
+            if (f) { setResultText(f); setDisplayFmt('FACT'); }
+            else setErrorText('Math ERROR');
+          } else {
+            setMode(prevAppMode);
+            setUndoSnapshot({ ast: cloneAst(ast), cursor });
+            const edited = insertTokenAtCursor(ast, cursor, picked);
+            setAst(edited.root);
+            setCursor(edited.cursor);
+            setJustEvaluated(false);
+          }
+        }
+        return;
+      }
+
+      if (mode === 'CONST') {
+        const idx = Number(token) - 1;
+        if (idx >= 0 && idx < SCIENTIFIC_CONSTANTS.length) {
+          const c = SCIENTIFIC_CONSTANTS[idx];
+          setMode('CALC');
+          setUndoSnapshot({ ast: cloneAst(ast), cursor });
+          const edited = insertTokenAtCursor(ast, cursor, c.value);
+          setAst(edited.root);
+          setCursor(edited.cursor);
+        }
+        return;
+      }
+
+      if (mode === 'CONV') {
+        const idx = Number(token) - 1;
+        if (idx >= 0 && idx < UNIT_CONVERSIONS.length) {
+          const out = cleanNumber(UNIT_CONVERSIONS[idx].convert(lastValue));
+          setPreAns(ans);
+          setAns(out);
+          setLastValue(out);
+          const def = formatDefaultExact(out);
+          setResultText(def.text);
+          setLastExactText(def.exact);
+          setDisplayFmt(def.fmt);
+          setJustEvaluated(true);
+          setMode('CALC');
+        }
+        return;
+      }
+
+      if (mode === 'RESET') {
+        if (token === '1') {
+          setVars({ ...DEFAULT_VARS });
+          setMode('CALC');
+          flashNote('Memory Clear');
+        } else if (token === '2') {
+          setHistory([]);
+          setHistoryIdx(-1);
+          setMode('CALC');
+          flashNote('History Clear');
+        } else if (token === '3') {
+          setVars({ ...DEFAULT_VARS });
+          setHistory([]);
+          setHistoryIdx(-1);
+          setAns(0);
+          setPreAns(0);
+          setLastValue(0);
+          setAst([]);
+          setCursor(ROOT_CURSOR);
+          setResultText(null);
+          setLastExactText(null);
+          setAngleUnit('DEG');
+          setMode('CALC');
+          flashNote('Reset All');
+        }
+        return;
+      }
+
+      if (mode === 'RCL') {
+        const idx = Number(token) - 1;
+        if (idx >= 0 && idx < VAR_NAMES.length) {
+          const vn = VAR_NAMES[idx];
+          setMode(prevAppMode);
+          setRclActive(false);
+          setUndoSnapshot({ ast: cloneAst(ast), cursor });
+          const edited = insertTokenAtCursor(ast, cursor, vn);
+          setAst(edited.root);
+          setCursor(edited.cursor);
+        }
+        return;
+      }
+
+      // Default: CALC / COMPLEX recursive AST token entry
+      setUndoSnapshot({ ast: cloneAst(ast), cursor });
+      const { baseAst, baseCursor } = getWorkingAst(replaceAfterEval);
+      const edited = insertTokenAtCursor(baseAst, baseCursor, token);
+      setAst(edited.root);
+      setCursor(edited.cursor);
     },
-    [cursor, eqnSub, justEvaluated, mode, openMode]
+    [
+      angleUnit,
+      ans,
+      ast,
+      clearModifiers,
+      cursor,
+      derivStep,
+      distPages,
+      enterAppMode,
+      eqnDim,
+      eqnStep,
+      eqnType,
+      flashNote,
+      formatDefaultExact,
+      getWorkingAst,
+      ineqStep,
+      intStep,
+      lastComplex,
+      lastValue,
+      matPages,
+      mode,
+      openEqnGrid,
+      prevAppMode,
+      statPages,
+      tblStep,
+      vecPages,
+    ]
+  );
+
+  // AST structured node insertions (fraction, sqrt, nthRoot, power, log, integral, abs)
+  const insertAstFraction = useCallback(() => {
+    if (mode === 'OFF') return;
+    clearModifiers();
+    setErrorText(null);
+    if (mode !== 'CALC' && mode !== 'COMPLEX') {
+      insertText('/', false);
+      return;
+    }
+    setUndoSnapshot({ ast: cloneAst(ast), cursor });
+    const { baseAst, baseCursor } = getWorkingAst(true);
+    const edited = insertFractionAtCursor(baseAst, baseCursor);
+    setAst(edited.root);
+    setCursor(edited.cursor);
+  }, [ast, clearModifiers, cursor, getWorkingAst, insertText, mode]);
+
+  const insertAstContainer = useCallback(
+    (kind: ContainerKind, replaceAfterEval = true) => {
+      if (mode === 'OFF') return;
+      clearModifiers();
+      setErrorText(null);
+      if (mode !== 'CALC' && mode !== 'COMPLEX') {
+        const fallbackMap: Record<ContainerKind, string> = {
+          sqrt: 'sqrt(',
+          cbrt: 'cbrt(',
+          nthRoot: '^(1/',
+          power: '^',
+          log: 'log(',
+          integral: '',
+          abs: 'abs(',
+        };
+        if (fallbackMap[kind]) insertText(fallbackMap[kind], true);
+        return;
+      }
+      setUndoSnapshot({ ast: cloneAst(ast), cursor });
+      const { baseAst, baseCursor } = getWorkingAst(replaceAfterEval);
+      const edited = insertContainerAtCursor(baseAst, baseCursor, kind);
+      setAst(edited.root);
+      setCursor(edited.cursor);
+    },
+    [ast, clearModifiers, cursor, getWorkingAst, insertText, mode]
+  );
+
+  const insertAstPrefilledPower = useCallback(
+    (exp: string) => {
+      if (mode === 'OFF') return;
+      clearModifiers();
+      setErrorText(null);
+      if (mode !== 'CALC' && mode !== 'COMPLEX') {
+        insertText(`^${exp}`, false);
+        return;
+      }
+      setUndoSnapshot({ ast: cloneAst(ast), cursor });
+      const { baseAst, baseCursor } = getWorkingAst(false);
+      const edited = insertPrefilledPowerAtCursor(baseAst, baseCursor, exp);
+      setAst(edited.root);
+      setCursor(edited.cursor);
+    },
+    [ast, clearModifiers, cursor, getWorkingAst, insertText, mode]
+  );
+
+  const insertAstBasePower = useCallback(
+    (base: string) => {
+      if (mode === 'OFF') return;
+      clearModifiers();
+      setErrorText(null);
+      if (mode !== 'CALC' && mode !== 'COMPLEX') {
+        insertText(base === '10' ? '10^(' : 'exp(', true);
+        return;
+      }
+      setUndoSnapshot({ ast: cloneAst(ast), cursor });
+      const { baseAst, baseCursor } = getWorkingAst(true);
+      const edited = insertBasePowerBoxAtCursor(baseAst, baseCursor, base);
+      setAst(edited.root);
+      setCursor(edited.cursor);
+    },
+    [ast, clearModifiers, cursor, getWorkingAst, insertText, mode]
   );
 
   const handleVarKey = useCallback(
     (varName: VarName, normalAction: () => void) => {
+      if (mode === 'OFF') return;
       if (stoPending) {
         storeIntoVar(varName);
         return;
@@ -453,122 +1114,345 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       }
       normalAction();
     },
-    [alpha, insertText, stoPending, storeIntoVar]
+    [alpha, insertText, mode, stoPending, storeIntoVar]
   );
 
-  const handleClearAC = useCallback(() => {
-    clearModifiers();
-    setErrorText(null);
-    if (mode === 'BASE') {
-      setBaseInput('');
-      return;
-    }
-    if (mode === 'VERIFY') {
-      setVerifyExpr('');
-      setVerifyOut(null);
-      return;
-    }
-    if (mode !== 'COMP') {
-      setMode('COMP');
-      return;
-    }
-    setPrevExprUndo(expr);
-    setExpr('');
-    setCursor(0);
-    setResultText('0');
-    setDisplayFmt('DEC');
-    setJustEvaluated(false);
-    setHistoryIdx(-1);
-  }, [clearModifiers, expr, mode]);
-
-  const handleDelete = useCallback(() => {
-    setErrorText(null);
-    if (alpha) {
-      // ALPHA + DEL = UNDO
-      setAlpha(false);
-      setExpr(prevExprUndo);
-      setCursor(prevExprUndo.length);
-      setJustEvaluated(false);
-      flashNote('UNDO');
-      return;
-    }
-    clearModifiers();
-    if (mode === 'BASE') {
-      setBaseInput((s) => s.slice(0, -1));
-      return;
-    }
-    if (mode === 'VERIFY') {
-      setVerifyExpr((s) => s.slice(0, -1));
-      return;
-    }
-    if (justEvaluated) {
-      setPrevExprUndo(expr);
-      setExpr('');
-      setCursor(0);
-      setJustEvaluated(false);
-      return;
-    }
-    setExpr((prev) => {
-      if (prev.length === 0 || cursor <= 0) return prev;
-      setPrevExprUndo(prev);
-      const safeCur = Math.min(cursor, prev.length);
-      const next = prev.slice(0, safeCur - 1) + prev.slice(safeCur);
-      setCursor(safeCur - 1);
-      return next;
-    });
-  }, [alpha, clearModifiers, cursor, expr, flashNote, justEvaluated, mode, prevExprUndo]);
-
   const handleEvaluate = useCallback(() => {
+    if (mode === 'OFF') return;
     clearModifiers();
     setErrorText(null);
+    setToastLine(null);
 
     if (mode === 'MENU') {
-      openMode(MENU_ITEMS[menuIndex].mode);
+      enterAppMode(MENU_ITEMS[menuIndex].mode);
       return;
     }
-    if (mode === 'VERIFY') {
-      const v = verifyStatement(verifyExpr, angleUnit);
-      setVerifyOut(v.ok ? (v.result ? 'True (Đúng)' : 'False (Sai)') : v.error ?? 'ERROR');
-      return;
-    }
-    if (mode === 'INT') {
-      const r = computeIntegral(calcExpr, Number(calcA), Number(calcB), angleUnit);
-      setCalcOut(r.ok && r.value !== undefined ? formatCalcNumber(r.value) : r.error ?? 'ERROR');
-      return;
-    }
-    if (mode === 'DERIV') {
-      const r = computeDerivative(calcExpr, Number(calcX0), angleUnit);
-      setCalcOut(r.ok && r.value !== undefined ? formatCalcNumber(r.value) : r.error ?? 'ERROR');
-      return;
-    }
-    if (mode !== 'COMP') return;
 
-    const source = expr.trim();
+    if (mode === 'SETUP') {
+      const units: AngleUnit[] = ['DEG', 'RAD', 'GRAD'];
+      setAngleUnit(units[listScroll % 3]);
+      enterAppMode(prevAppMode);
+      return;
+    }
+
+    if (mode === 'EQN') {
+      if (eqnStep === 'TYPE') {
+        setEqnStep('DIM');
+        return;
+      }
+      if (eqnStep === 'DIM') {
+        openEqnGrid(eqnType, eqnDim);
+        return;
+      }
+      if (eqnStep === 'GRID') {
+        const next = [...eqnCells];
+        if (eqnEditing) {
+          next[eqnCursor] = eqnEditBuf || '0';
+          setEqnCells(next);
+          setEqnEditing(false);
+          setEqnEditBuf('');
+          if (eqnCursor < next.length - 1) {
+            setEqnCursor(eqnCursor + 1);
+            return;
+          }
+        }
+        solveEqnFromCells(eqnType, eqnDim, next);
+        return;
+      }
+      if (eqnStep === 'RESULT') {
+        if (eqnPages.length > 0) {
+          setEqnPageIdx((i) => (i + 1) % eqnPages.length);
+        }
+        return;
+      }
+    }
+
+    if (mode === 'INEQ') {
+      if (ineqStep === 'SIGN') {
+        setIneqStep('GRID');
+        setIneqCursor(0);
+        return;
+      }
+      if (ineqStep === 'GRID') {
+        const next = [...ineqCells];
+        if (ineqEditing) {
+          next[ineqCursor] = ineqEditBuf || '0';
+          setIneqCells(next);
+          setIneqEditing(false);
+          setIneqEditBuf('');
+          if (ineqCursor < 2) {
+            setIneqCursor(ineqCursor + 1);
+            return;
+          }
+        }
+        setIneqResult(
+          solveQuadraticInequality(Number(next[0]) || 0, Number(next[1]) || 0, Number(next[2]) || 0, ineqOp)
+        );
+        setIneqStep('RESULT');
+        return;
+      }
+      if (ineqStep === 'RESULT') {
+        setIneqStep('GRID');
+        return;
+      }
+    }
+
+    if (mode === 'RATIO') {
+      const next = [...ratioCells];
+      if (ratioEditing) {
+        next[ratioCursor] = ratioEditBuf || '0';
+        setRatioCells(next);
+        setRatioEditing(false);
+        setRatioEditBuf('');
+        if (ratioCursor < 2) {
+          setRatioCursor(ratioCursor + 1);
+          return;
+        }
+      }
+      const a = Number(next[0]) || 0;
+      const b = Number(next[1]) || 0;
+      const d = Number(next[2]) || 0;
+      setRatioResult(b === 0 ? 'Math ERROR' : formatCalcNumber(cleanNumber((a * d) / b)));
+      return;
+    }
+
+    if (mode === 'MATRIX') {
+      const next = [...matCells];
+      if (matEditing) {
+        next[matCursor] = matEditBuf || '0';
+        setMatCells(next);
+        setMatEditing(false);
+        setMatEditBuf('');
+        if (matCursor < 3) {
+          setMatCursor(matCursor + 1);
+          return;
+        }
+      }
+      const [a, b, c, d] = next.map((v) => Number(v) || 0);
+      const det = cleanNumber(a * d - b * c);
+      const tr = cleanNumber(a + d);
+      const pages: ResultPage[] = [
+        { label: 'Det(MatA)=', value: formatCalcNumber(det), numeric: det },
+        { label: 'Tr(MatA)=', value: formatCalcNumber(tr), numeric: tr },
+      ];
+      if (Math.abs(det) > 1e-12) {
+        pages.push({
+          label: 'MatA⁻¹=',
+          value: `[${formatCalcNumber(d / det)}, ${formatCalcNumber(-b / det)}; ${formatCalcNumber(-c / det)}, ${formatCalcNumber(a / det)}]`,
+        });
+      }
+      setMatPages(pages);
+      setMatPageIdx(0);
+      return;
+    }
+
+    if (mode === 'VECTOR') {
+      const next = [...vecCells];
+      if (vecEditing) {
+        next[vecCursor] = vecEditBuf || '0';
+        setVecCells(next);
+        setVecEditing(false);
+        setVecEditBuf('');
+        if (vecCursor < 5) {
+          setVecCursor(vecCursor + 1);
+          return;
+        }
+      }
+      const [ax, ay, az, bx, by, bz] = next.map((v) => Number(v) || 0);
+      const dot = cleanNumber(ax * bx + ay * by + az * bz);
+      const mA = cleanNumber(Math.hypot(ax, ay, az));
+      const mB = cleanNumber(Math.hypot(bx, by, bz));
+      const cx = cleanNumber(ay * bz - az * by);
+      const cy = cleanNumber(az * bx - ax * bz);
+      const cz = cleanNumber(ax * by - ay * bx);
+      const cosT = mA > 0 && mB > 0 ? Math.max(-1, Math.min(1, dot / (mA * mB))) : 0;
+      const rad = Math.acos(cosT);
+      const ang = angleUnit === 'DEG' ? (rad * 180) / Math.PI : angleUnit === 'GRAD' ? (rad * 200) / Math.PI : rad;
+      setVecPages([
+        { label: 'u·v=', value: formatCalcNumber(dot), numeric: dot },
+        { label: '|u|=', value: formatCalcNumber(mA), numeric: mA },
+        { label: '|v|=', value: formatCalcNumber(mB), numeric: mB },
+        { label: 'u×v=', value: `(${cx}; ${cy}; ${cz})` },
+        { label: '∠(u,v)=', value: formatCalcNumber(ang), numeric: ang },
+      ]);
+      setVecPageIdx(0);
+      return;
+    }
+
+    if (mode === 'STATS') {
+      const next = [...statRows];
+      if (statEditing) {
+        next[statCursor] = statEditBuf || '0';
+        setStatRows(next);
+        setStatEditing(false);
+        setStatEditBuf('');
+        if (statCursor < next.length - 1) {
+          setStatCursor(statCursor + 1);
+          return;
+        }
+      }
+      const vals = next.map(Number).filter(Number.isFinite);
+      if (vals.length === 0) return;
+      const sum = vals.reduce((s, v) => s + v, 0);
+      const mean = sum / vals.length;
+      const sum2 = vals.reduce((s, v) => s + v * v, 0);
+      const sd = Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / vals.length);
+      const sx = vals.length > 1 ? Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (vals.length - 1)) : 0;
+      const sorted = [...vals].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      const med = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+      setStatPages([
+        { label: 'x̄=', value: formatCalcNumber(mean), numeric: mean },
+        { label: '∑x=', value: formatCalcNumber(sum), numeric: sum },
+        { label: '∑x²=', value: formatCalcNumber(sum2), numeric: sum2 },
+        { label: 'σx=', value: formatCalcNumber(sd), numeric: sd },
+        { label: 'sx=', value: formatCalcNumber(sx), numeric: sx },
+        { label: 'n=', value: String(vals.length), numeric: vals.length },
+        { label: 'Med=', value: formatCalcNumber(med), numeric: med },
+        { label: 'minX=', value: formatCalcNumber(sorted[0]), numeric: sorted[0] },
+        { label: 'maxX=', value: formatCalcNumber(sorted[sorted.length - 1]), numeric: sorted[sorted.length - 1] },
+      ]);
+      setStatPageIdx(0);
+      return;
+    }
+
+    if (mode === 'DIST') {
+      const z = Number(distBuf || '0');
+      if (!Number.isFinite(z)) return;
+      setDistPages([
+        { label: `P(Z≤${z})=`, value: normalCDF(z).toFixed(5) },
+        { label: `φ(${z})=`, value: normalPDF(z).toFixed(5) },
+      ]);
+      setDistPageIdx(0);
+      return;
+    }
+
+    if (mode === 'SPREADSHEET') {
+      if (sheetEditing) {
+        const next = [...sheetCells];
+        next[sheetCursor] = sheetEditBuf;
+        setSheetCells(next);
+        setSheetEditing(false);
+        setSheetEditBuf('');
+        if (sheetCursor < 11) setSheetCursor(sheetCursor + 1);
+      }
+      return;
+    }
+
+    if (mode === 'TABLE') {
+      if (tblStep === 'FX') {
+        setTblFx(tblEditBuf);
+        setTblStep('GX');
+        setTblEditBuf(tblGx);
+        return;
+      }
+      if (tblStep === 'GX') {
+        setTblGx(tblEditBuf);
+        setTblStep('RANGE');
+        setTblRangeIdx(0);
+        setTblEditBuf(tblRange[0]);
+        return;
+      }
+      if (tblStep === 'RANGE') {
+        const next = [...tblRange];
+        next[tblRangeIdx] = tblEditBuf || next[tblRangeIdx];
+        setTblRange(next);
+        if (tblRangeIdx < 2) {
+          setTblRangeIdx(tblRangeIdx + 1);
+          setTblEditBuf(next[tblRangeIdx + 1]);
+        } else {
+          setTblStep('VIEW');
+          setTblScroll(0);
+        }
+        return;
+      }
+      return;
+    }
+
+    if (mode === 'BASE') {
+      const parsed = parseBaseInput(baseExpr || '0', baseMode);
+      setBaseResult(parsed === null ? 'Syntax ERROR' : formatBase(parsed, baseMode));
+      return;
+    }
+
+    if (mode === 'INT') {
+      if (intStep === 'FX') { setIntStep('A'); return; }
+      if (intStep === 'A') { setIntStep('B'); return; }
+      if (intStep === 'B') {
+        const r = computeIntegral(intFx || 'x', Number(intA) || 0, Number(intB) || 1, angleUnit);
+        setIntOut(r.ok && r.value !== undefined ? formatCalcNumber(r.value) : r.error ?? 'Math ERROR');
+        setIntStep('RES');
+        return;
+      }
+      setIntStep('FX');
+      return;
+    }
+
+    if (mode === 'DERIV') {
+      if (derivStep === 'FX') { setDerivStep('X0'); return; }
+      if (derivStep === 'X0') {
+        const r = computeDerivative(derivFx || 'x^2', Number(derivX0) || 0, angleUnit);
+        setDerivOut(r.ok && r.value !== undefined ? formatCalcNumber(r.value) : r.error ?? 'Math ERROR');
+        setDerivStep('RES');
+        return;
+      }
+      setDerivStep('FX');
+      return;
+    }
+
+    // Mode 2: COMPLEX
+    if (mode === 'COMPLEX') {
+      const src = astToExpression(ast).trim();
+      if (!src) return;
+      const res = evaluateComplexExpression(src, { angleUnit, ans: lastComplex, vars });
+      if (res.ok && res.value) {
+        setLastComplex(res.value);
+        setResultText(cplxPolar ? formatComplexPolar(res.value, angleUnit) : formatComplex(res.value));
+        setJustEvaluated(true);
+      } else {
+        setErrorText(res.error ?? 'Syntax ERROR');
+      }
+      return;
+    }
+
+    // Mode 1: CALC (AST -> expression string with implicit mul, auto-close parens & integral eval)
+    let source = astToExpression(ast).trim();
     if (!source) return;
 
-    // Multi-statement with ':' or variable assignment like "A=5"
+    if (hasIntegralNode(ast)) {
+      const resolved = resolveIntegralsInExpr(source, (fnExpr, a, b) => {
+        const ir = computeIntegral(fnExpr, a, b, angleUnit);
+        return ir.ok && ir.value !== undefined ? ir.value : null;
+      });
+      if (resolved === null) {
+        setErrorText('Math ERROR');
+        return;
+      }
+      source = resolved;
+    }
+
+    const displaySrc = astToDisplayText(ast);
     const isAssignOnly = !source.includes(':') && /^[A-FMxy]\s*=\s*[^=]+$/.test(source);
     if (source.includes(':') || isAssignOnly) {
       const exec = executeMultiStatement(source, { angleUnit, ans, preAns, memory, vars });
       if (exec.ok && exec.value !== undefined) {
-        const formatted = formatCalcNumber(exec.value);
+        const def = formatDefaultExact(exec.value);
         setPreAns(ans);
         setAns(exec.value);
         setLastValue(exec.value);
         setVars((prev) => ({ ...prev, ...exec.updatedVars }));
-        setResultText(formatted);
-        setDisplayFmt('DEC');
-        setHistory((h) => [...h.slice(-24), { expr: source, result: formatted, value: exec.value! }]);
+        setResultText(def.text);
+        setLastExactText(def.exact);
+        setDisplayFmt(def.fmt);
+        setHistory((h) => [...h.slice(-24), { expr: displaySrc, result: def.text, value: exec.value! }]);
         setHistoryIdx(-1);
         setJustEvaluated(true);
-        if (exec.assignedNote) flashNote(exec.assignedNote);
       } else {
         setErrorText(exec.error ?? 'Syntax ERROR');
       }
       return;
     }
 
-    // Equation containing '=' (typed via ALPHA + CALC or keyboard)
     if (source.includes('=')) {
       const solved = solveEquationNumerical(source, vars.x || 1, angleUnit);
       if (solved.ok && solved.value !== undefined) {
@@ -577,154 +1461,309 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
         setAns(solved.value);
         setLastValue(solved.value);
         setVars((prev) => ({ ...prev, x: solved.value! }));
-        setResultText(`x = ${formatted}`);
+        setResultText(`x=${formatted}`);
+        setLastExactText(null);
         setDisplayFmt('DEC');
-        setHistory((h) => [...h.slice(-24), { expr: source, result: `x = ${formatted}`, value: solved.value! }]);
-        setHistoryIdx(-1);
         setJustEvaluated(true);
       } else {
-        setErrorText(solved.error ?? 'Không tìm được nghiệm');
+        setErrorText(solved.error ?? "Can't Solve");
       }
       return;
     }
 
     const res = evaluateExpression(source, { angleUnit, ans, preAns, memory, vars });
     if (res.ok && res.value !== undefined) {
-      const formatted = formatCalcNumber(res.value);
+      const def = formatDefaultExact(res.value);
       setPreAns(ans);
       setAns(res.value);
       setLastValue(res.value);
-      setResultText(formatted);
-      setDisplayFmt('DEC');
-      setHistory((h) => [...h.slice(-24), { expr: source, result: formatted, value: res.value! }]);
+      setResultText(def.text);
+      setLastExactText(def.exact);
+      setDisplayFmt(def.fmt);
+      setHistory((h) => [...h.slice(-24), { expr: displaySrc, result: def.text, value: res.value! }]);
       setHistoryIdx(-1);
       setJustEvaluated(true);
     } else {
       setErrorText(res.error ?? 'Syntax ERROR');
     }
-  }, [angleUnit, ans, calcA, calcB, calcExpr, calcX0, clearModifiers, expr, flashNote, memory, menuIndex, mode, openMode, preAns, vars, verifyExpr]);
+  }, [
+    angleUnit,
+    ans,
+    ast,
+    baseExpr,
+    baseMode,
+    clearModifiers,
+    cplxPolar,
+    derivFx,
+    derivStep,
+    derivX0,
+    distBuf,
+    enterAppMode,
+    eqnCells,
+    eqnCursor,
+    eqnDim,
+    eqnEditBuf,
+    eqnEditing,
+    eqnPages.length,
+    eqnStep,
+    eqnType,
+    formatDefaultExact,
+    ineqCells,
+    ineqCursor,
+    ineqEditBuf,
+    ineqEditing,
+    ineqOp,
+    ineqStep,
+    intA,
+    intB,
+    intFx,
+    intStep,
+    lastComplex,
+    listScroll,
+    matCells,
+    matCursor,
+    matEditBuf,
+    matEditing,
+    memory,
+    menuIndex,
+    mode,
+    openEqnGrid,
+    preAns,
+    prevAppMode,
+    ratioCells,
+    ratioCursor,
+    ratioEditBuf,
+    ratioEditing,
+    sheetCells,
+    sheetCursor,
+    sheetEditBuf,
+    sheetEditing,
+    solveEqnFromCells,
+    statCursor,
+    statEditBuf,
+    statEditing,
+    statRows,
+    tblEditBuf,
+    tblGx,
+    tblRange,
+    tblRangeIdx,
+    tblStep,
+    vars,
+    vecCells,
+    vecCursor,
+    vecEditBuf,
+    vecEditing,
+  ]);
 
-  const handleCalcButton = useCallback(() => {
-    if (alpha) {
-      insertText('=', false);
-      return;
-    }
+  const handleClearAC = useCallback(() => {
     if (shift) {
-      // SHIFT + CALC = SOLVE
+      // SHIFT + AC = OFF
       clearModifiers();
-      if (mode !== 'COMP') setMode('COMP');
-      if (!expr.trim()) {
-        setExpr('2x-6=0');
-        setCursor(6);
-        flashNote('Nhập PT chứa x rồi bấm =');
-        return;
-      }
-      const solved = solveEquationNumerical(expr, vars.x || 1, angleUnit);
-      if (solved.ok && solved.value !== undefined) {
-        const formatted = formatCalcNumber(solved.value);
-        setPreAns(ans);
-        setAns(solved.value);
-        setLastValue(solved.value);
-        setVars((prev) => ({ ...prev, x: solved.value! }));
-        setResultText(`x = ${formatted}`);
-        setDisplayFmt('DEC');
-        setErrorText(null);
-        setJustEvaluated(true);
-        flashNote('SOLVE: Đã lưu vào x');
-      } else {
-        setErrorText(solved.error ?? 'Không tìm được nghiệm');
-      }
+      setMode('OFF');
       return;
     }
-
-    // Plain CALC: prompt variable values for expression
     clearModifiers();
-    const targetExpr = expr.trim() || '2A+3B';
-    if (!expr.trim()) {
-      setExpr(targetExpr);
-      setCursor(targetExpr.length);
-    }
-    const used = extractVariables(targetExpr);
-    if (used.length === 0) {
-      handleEvaluate();
+    setErrorText(null);
+    setToastLine(null);
+    setRclActive(false);
+
+    if (mode === 'MENU' || mode === 'SETUP' || mode === 'OPTN' || mode === 'CONST' || mode === 'CONV' || mode === 'RESET' || mode === 'RCL' || mode === 'INT' || mode === 'DERIV') {
+      setMode(prevAppMode === 'OFF' ? 'CALC' : prevAppMode);
       return;
     }
-    const draft: Partial<Record<VarName, string>> = {};
-    for (const v of used) draft[v] = String(vars[v] ?? 0);
-    setCalcDraftVars(draft);
-    const evalVars: CalcVars = { ...vars };
-    const r = evaluateExpression(targetExpr, { angleUnit, ans, preAns, memory, vars: evalVars });
-    setCalcVarResult(r.ok && r.value !== undefined ? formatCalcNumber(r.value) : r.error ?? 'ERROR');
-    setMode('CALC_VAR');
-  }, [alpha, angleUnit, ans, clearModifiers, expr, flashNote, handleEvaluate, memory, mode, preAns, shift, vars]);
+    if (mode === 'EQN') {
+      if (eqnStep === 'RESULT') { setEqnStep('GRID'); return; }
+      if (eqnStep === 'GRID') { setEqnStep('DIM'); setEqnEditing(false); setEqnEditBuf(''); return; }
+      if (eqnStep === 'DIM') { setEqnStep('TYPE'); return; }
+      return;
+    }
+    if (mode === 'INEQ') {
+      if (ineqStep === 'RESULT') { setIneqStep('GRID'); return; }
+      if (ineqStep === 'GRID') { setIneqStep('SIGN'); return; }
+      return;
+    }
+    if (mode === 'MATRIX') {
+      if (matPages) { setMatPages(null); return; }
+      setMatEditing(false);
+      setMatEditBuf('');
+      return;
+    }
+    if (mode === 'VECTOR') {
+      if (vecPages) { setVecPages(null); return; }
+      setVecEditing(false);
+      setVecEditBuf('');
+      return;
+    }
+    if (mode === 'STATS') {
+      if (statPages) { setStatPages(null); return; }
+      setStatEditing(false);
+      setStatEditBuf('');
+      return;
+    }
+    if (mode === 'DIST') {
+      setDistPages(null);
+      setDistBuf('');
+      return;
+    }
+    if (mode === 'TABLE') {
+      setTblStep('FX');
+      setTblEditBuf(tblFx);
+      return;
+    }
+    if (mode === 'BASE') {
+      setBaseExpr('');
+      setBaseResult(null);
+      return;
+    }
+    if (mode === 'RATIO') {
+      setRatioResult(null);
+      setRatioEditing(false);
+      setRatioEditBuf('');
+      return;
+    }
+    setUndoSnapshot({ ast: cloneAst(ast), cursor });
+    setAst([]);
+    setCursor(ROOT_CURSOR);
+    setResultText(null);
+    setLastExactText(null);
+    setDisplayFmt('DEC');
+    setJustEvaluated(false);
+    setHistoryIdx(-1);
+  }, [ast, clearModifiers, cursor, eqnStep, ineqStep, matPages, mode, prevAppMode, shift, statPages, tblFx, vecPages]);
+
+  const handleDelete = useCallback(() => {
+    if (mode === 'OFF') return;
+    if (shift) {
+      setShift(false);
+      setInsMode((v) => !v);
+      flashNote(insMode ? 'Overwrite' : 'INS');
+      return;
+    }
+    if (alpha) {
+      setAlpha(false);
+      setAst(cloneAst(undoSnapshot.ast));
+      setCursor(undoSnapshot.cursor);
+      setJustEvaluated(false);
+      setResultText(null);
+      setLastExactText(null);
+      return;
+    }
+    clearModifiers();
+    setErrorText(null);
+
+    if (mode === 'EQN' && eqnStep === 'GRID') {
+      setEqnEditBuf((s) => s.slice(0, -1));
+      return;
+    }
+    if (mode === 'INEQ' && ineqStep === 'GRID') {
+      setIneqEditBuf((s) => s.slice(0, -1));
+      return;
+    }
+    if (mode === 'RATIO') { setRatioEditBuf((s) => s.slice(0, -1)); return; }
+    if (mode === 'MATRIX') { setMatEditBuf((s) => s.slice(0, -1)); return; }
+    if (mode === 'VECTOR') { setVecEditBuf((s) => s.slice(0, -1)); return; }
+    if (mode === 'STATS') { setStatEditBuf((s) => s.slice(0, -1)); return; }
+    if (mode === 'DIST') { setDistBuf((s) => s.slice(0, -1)); return; }
+    if (mode === 'SPREADSHEET') { setSheetEditBuf((s) => s.slice(0, -1)); return; }
+    if (mode === 'TABLE' && tblStep !== 'VIEW') { setTblEditBuf((s) => s.slice(0, -1)); return; }
+    if (mode === 'BASE') { setBaseExpr((s) => s.slice(0, -1)); return; }
+    if (mode === 'INT') {
+      if (intStep === 'FX') setIntFx((s) => s.slice(0, -1));
+      else if (intStep === 'A') setIntA((s) => s.slice(0, -1));
+      else if (intStep === 'B') setIntB((s) => s.slice(0, -1));
+      return;
+    }
+    if (mode === 'DERIV') {
+      if (derivStep === 'FX') setDerivFx((s) => s.slice(0, -1));
+      else if (derivStep === 'X0') setDerivX0((s) => s.slice(0, -1));
+      return;
+    }
+    if (justEvaluated) {
+      setUndoSnapshot({ ast: cloneAst(ast), cursor });
+      setAst([]);
+      setCursor(ROOT_CURSOR);
+      setResultText(null);
+      setLastExactText(null);
+      setJustEvaluated(false);
+      return;
+    }
+    if (isAstEmpty(ast)) return;
+    setUndoSnapshot({ ast: cloneAst(ast), cursor });
+    const edited = deleteAtCursor(ast, cursor);
+    setAst(edited.root);
+    setCursor(edited.cursor);
+  }, [alpha, ast, clearModifiers, cursor, derivStep, eqnStep, flashNote, ineqStep, insMode, intStep, justEvaluated, mode, shift, tblStep, undoSnapshot]);
 
   const handleToggleSD = useCallback(() => {
-    if (stoPending) {
-      storeIntoVar('y');
+    if (mode === 'OFF') return;
+    if (stoPending) { storeIntoVar('y'); return; }
+    if (alpha) { insertText('y', true); return; }
+
+    // Support S⇔D inside Equation result pages too!
+    if (mode === 'EQN' && eqnStep === 'RESULT') {
+      const page = eqnPages[eqnPageIdx];
+      if (!page || page.numeric === undefined) return;
+      const num = page.numeric;
+      setEqnPages((prev) =>
+        prev.map((p, i) => {
+          if (i !== eqnPageIdx) return p;
+          const frac = toFractionString(num);
+          if (frac && !p.value.includes('/')) return { ...p, value: frac };
+          return { ...p, value: formatCalcNumber(num) };
+        })
+      );
       return;
     }
-    if (alpha) {
-      insertText('y', true);
+
+    if (mode === 'COMPLEX') {
+      clearModifiers();
+      setCplxPolar((p) => {
+        const next = !p;
+        if (resultText !== null) {
+          setResultText(next ? formatComplexPolar(lastComplex, angleUnit) : formatComplex(lastComplex));
+        }
+        return next;
+      });
       return;
     }
-    if (errorText || mode !== 'COMP') return;
+
+    if (mode !== 'CALC' || resultText === null || errorText) return;
     if (shift) {
-      // SHIFT + S⇔D = a b/c mixed fraction
       clearModifiers();
       const mixed = toMixedFractionString(lastValue);
-      if (mixed) {
-        setDisplayFmt('MIXED');
-        setResultText(mixed);
-        flashNote('Hỗn số (a b/c)');
-      } else {
-        flashNote('Đã ở dạng tối giản');
-      }
+      if (mixed) { setDisplayFmt('MIXED'); setResultText(mixed); }
       return;
     }
     if (displayFmt === 'FRAC' || displayFmt === 'MIXED') {
       setDisplayFmt('DEC');
       setResultText(formatCalcNumber(lastValue));
-      return;
-    }
-    const frac = toFractionString(lastValue);
-    if (frac) {
-      setDisplayFmt('FRAC');
-      setResultText(frac);
     } else {
-      setDisplayFmt('DEC');
-      setResultText(formatCalcNumber(lastValue));
-      flashNote('Đã ở dạng thập phân');
+      const exact = lastExactText ?? toFractionString(lastValue, 1000) ?? toExactRadicalString(lastValue);
+      if (exact) {
+        setLastExactText(exact);
+        setDisplayFmt('FRAC');
+        setResultText(exact);
+      }
     }
-  }, [alpha, clearModifiers, displayFmt, errorText, flashNote, insertText, lastValue, mode, shift, stoPending, storeIntoVar]);
+  }, [alpha, angleUnit, clearModifiers, displayFmt, eqnPageIdx, eqnPages, eqnStep, errorText, insertText, lastComplex, lastExactText, lastValue, mode, resultText, shift, stoPending, storeIntoVar]);
 
   const handleDMSOrFact = useCallback(() => {
-    if (stoPending) {
-      storeIntoVar('B');
-      return;
-    }
-    if (alpha) {
-      insertText('B', true);
-      return;
-    }
+    if (mode === 'OFF') return;
+    if (stoPending) { storeIntoVar('B'); return; }
+    if (alpha) { insertText('B', true); return; }
     if (shift) {
-      // SHIFT + ° ' " = FACT (Prime Factorization)
       clearModifiers();
-      const targetVal =
-        mode === 'COMP' && expr.trim() && !justEvaluated
-          ? evaluateExpression(expr, { angleUnit, ans, preAns, memory, vars }).value ?? lastValue
+      const rawExpr = astToExpression(ast).trim();
+      const target =
+        mode === 'CALC' && rawExpr && !justEvaluated
+          ? evaluateExpression(rawExpr, { angleUnit, ans, preAns, memory, vars }).value ?? lastValue
           : lastValue;
-      const fact = factorizeInteger(targetVal);
-      if (fact) {
-        setLastValue(Math.round(targetVal));
-        setResultText(fact);
-        setDisplayFmt('FACT');
-        flashNote('Phân tích thừa số NT');
-      } else {
-        flashNote('Cần số nguyên (|n| ≤ 10¹²)');
-      }
+      const fact = factorizeInteger(target);
+      if (fact) { setResultText(fact); setDisplayFmt('FACT'); setJustEvaluated(true); }
+      else setErrorText('Math ERROR');
       return;
     }
-    if (mode === 'COMP' && (justEvaluated || !expr.trim())) {
+    if (mode === 'CALC' && justEvaluated && resultText !== null) {
       if (displayFmt === 'DMS') {
         setDisplayFmt('DEC');
         setResultText(formatCalcNumber(lastValue));
@@ -735,64 +1774,12 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       return;
     }
     insertText('°', false);
-  }, [alpha, angleUnit, ans, clearModifiers, displayFmt, expr, flashNote, insertText, justEvaluated, lastValue, memory, mode, preAns, shift, stoPending, storeIntoVar, vars]);
-
-  const handleENG = useCallback(() => {
-    if (alpha) {
-      setAlpha(false);
-      openMode('COMPLEX');
-      flashNote('Chế độ số phức (i)');
-      return;
-    }
-    if (errorText || mode !== 'COMP') return;
-    if (displayFmt === 'ENG') {
-      setDisplayFmt('DEC');
-      setResultText(formatCalcNumber(lastValue));
-    } else {
-      setDisplayFmt('ENG');
-      setResultText(formatENG(lastValue));
-    }
-  }, [alpha, displayFmt, errorText, flashNote, lastValue, mode, openMode]);
-
-  const handleMemoryPlus = useCallback(() => {
-    if (stoPending) {
-      storeIntoVar('M');
-      return;
-    }
-    if (alpha) {
-      insertText('M', true);
-      return;
-    }
-    const val =
-      expr.trim() && !justEvaluated && mode === 'COMP'
-        ? evaluateExpression(expr, { angleUnit, ans, preAns, memory, vars })
-        : { ok: true, value: lastValue };
-    if (val.ok && val.value !== undefined) {
-      const nextM = cleanNumber(shift ? memory - val.value : memory + val.value);
-      setVars((prev) => ({ ...prev, M: nextM }));
-      flashNote(shift ? `M− → ${formatCalcNumber(nextM)}` : `M+ → ${formatCalcNumber(nextM)}`);
-    }
-    clearModifiers();
-  }, [alpha, angleUnit, ans, clearModifiers, expr, flashNote, insertText, justEvaluated, lastValue, memory, mode, preAns, shift, stoPending, storeIntoVar, vars]);
-
-  const handleSTO = useCallback(() => {
-    if (shift) {
-      openMode('RCL');
-      return;
-    }
-    if (alpha) {
-      setAlpha(false);
-      openMode('RCL');
-      return;
-    }
-    setStoPending((p) => !p);
-    setShift(false);
-    setAlpha(false);
-    flashNote('STO: Chọn biến A–F, x, y, M');
-  }, [alpha, flashNote, openMode, shift]);
+  }, [alpha, angleUnit, ans, ast, clearModifiers, displayFmt, insertText, justEvaluated, lastValue, memory, mode, preAns, resultText, shift, stoPending, storeIntoVar, vars]);
 
   const handleDpad = useCallback(
     (dir: 'up' | 'down' | 'left' | 'right') => {
+      if (mode === 'OFF') return;
+
       if (mode === 'MENU') {
         setMenuIndex((idx) => {
           const row = Math.floor(idx / 4);
@@ -804,111 +1791,241 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
         });
         return;
       }
-      if (mode !== 'COMP') return;
-      if (dir === 'left') {
+
+      if (mode === 'SETUP') {
+        setListScroll((i) => (dir === 'up' ? (i + 2) % 3 : dir === 'down' ? (i + 1) % 3 : i));
+        return;
+      }
+
+      if (mode === 'EQN') {
+        if (eqnStep === 'RESULT' && eqnPages.length > 0) {
+          if (dir === 'down' || dir === 'right') setEqnPageIdx((i) => (i + 1) % eqnPages.length);
+          if (dir === 'up' || dir === 'left') setEqnPageIdx((i) => (i - 1 + eqnPages.length) % eqnPages.length);
+          return;
+        }
+        if (eqnStep === 'GRID') {
+          const total = eqnCells.length;
+          const cols = eqnType === 'SYS' ? eqnDim + 1 : eqnDim + 1;
+          setEqnEditing(false);
+          setEqnEditBuf('');
+          setEqnCursor((c) => {
+            if (dir === 'left') return (c - 1 + total) % total;
+            if (dir === 'right') return (c + 1) % total;
+            if (dir === 'up') return (c - cols + total) % total;
+            return (c + cols) % total;
+          });
+          return;
+        }
+      }
+
+      if (mode === 'MATRIX') {
+        if (matPages && matPages.length > 0) {
+          if (dir === 'down') setMatPageIdx((i) => (i + 1) % matPages.length);
+          if (dir === 'up') setMatPageIdx((i) => (i - 1 + matPages.length) % matPages.length);
+          return;
+        }
+        setMatEditing(false);
+        setMatEditBuf('');
+        setMatCursor((c) => {
+          if (dir === 'left') return (c + 3) % 4;
+          if (dir === 'right') return (c + 1) % 4;
+          return (c + 2) % 4;
+        });
+        return;
+      }
+
+      if (mode === 'VECTOR') {
+        if (vecPages && vecPages.length > 0) {
+          if (dir === 'down') setVecPageIdx((i) => (i + 1) % vecPages.length);
+          if (dir === 'up') setVecPageIdx((i) => (i - 1 + vecPages.length) % vecPages.length);
+          return;
+        }
+        setVecEditing(false);
+        setVecEditBuf('');
+        setVecCursor((c) => {
+          if (dir === 'left') return (c + 5) % 6;
+          if (dir === 'right') return (c + 1) % 6;
+          return (c + 3) % 6;
+        });
+        return;
+      }
+
+      if (mode === 'STATS') {
+        if (statPages && statPages.length > 0) {
+          if (dir === 'down') setStatPageIdx((i) => (i + 1) % statPages.length);
+          if (dir === 'up') setStatPageIdx((i) => (i - 1 + statPages.length) % statPages.length);
+          return;
+        }
+        setStatEditing(false);
+        setStatEditBuf('');
+        setStatCursor((c) =>
+          dir === 'up' ? Math.max(0, c - 1) : dir === 'down' ? Math.min(statRows.length - 1, c + 1) : c
+        );
+        return;
+      }
+
+      if (mode === 'DIST' && distPages && distPages.length > 0) {
+        if (dir === 'down') setDistPageIdx((i) => (i + 1) % distPages.length);
+        if (dir === 'up') setDistPageIdx((i) => (i - 1 + distPages.length) % distPages.length);
+        return;
+      }
+
+      if (mode === 'SPREADSHEET') {
+        setSheetEditing(false);
+        setSheetEditBuf('');
+        setSheetCursor((c) => {
+          if (dir === 'left') return (c + 11) % 12;
+          if (dir === 'right') return (c + 1) % 12;
+          if (dir === 'up') return (c + 9) % 12;
+          return (c + 3) % 12;
+        });
+        return;
+      }
+
+      if (mode === 'TABLE' && tblStep === 'VIEW') {
+        setTblScroll((s) => (dir === 'up' ? Math.max(0, s - 1) : dir === 'down' ? s + 1 : s));
+        return;
+      }
+
+      if (mode === 'INEQ' && ineqStep === 'GRID') {
+        setIneqEditing(false);
+        setIneqEditBuf('');
+        setIneqCursor((c) => (dir === 'left' ? (c + 2) % 3 : dir === 'right' ? (c + 1) % 3 : c));
+        return;
+      }
+
+      if (mode === 'RATIO') {
+        setRatioEditing(false);
+        setRatioEditBuf('');
+        setRatioCursor((c) => (dir === 'left' ? (c + 2) % 3 : dir === 'right' ? (c + 1) % 3 : c));
+        return;
+      }
+
+      if (mode === 'CONST' || mode === 'CONV' || mode === 'RCL' || mode === 'OPTN') {
+        setListScroll((s) => (dir === 'up' ? Math.max(0, s - 1) : dir === 'down' ? s + 1 : s));
+        return;
+      }
+
+      // CALC / COMPLEX recursive AST cursor & replay history
+      if (dir === 'left' || dir === 'right') {
+        if (justEvaluated) {
+          setJustEvaluated(false);
+          setCursor(
+            dir === 'left'
+              ? { parentId: 'ROOT', slot: 'main', index: ast.length }
+              : ROOT_CURSOR
+          );
+          return;
+        }
+        const nextCur = moveCursor(ast, cursor, dir);
+        if (nextCur) setCursor(nextCur);
+        return;
+      }
+
+      // First try moving vertically inside multi-level AST nodes (fraction / integral / nthRoot / log)
+      const vertCur = moveCursor(ast, cursor, dir);
+      if (vertCur) {
         setJustEvaluated(false);
-        setCursor((c) => Math.max(0, c - 1));
-      } else if (dir === 'right') {
-        setJustEvaluated(false);
-        setCursor((c) => Math.min(expr.length, c + 1));
-      } else if (dir === 'up') {
+        setCursor(vertCur);
+        return;
+      }
+
+      if (dir === 'up' && mode === 'CALC') {
         if (history.length === 0) return;
         const nextIdx = historyIdx === -1 ? history.length - 1 : Math.max(0, historyIdx - 1);
         const item = history[nextIdx];
         setHistoryIdx(nextIdx);
-        setExpr(item.expr);
-        setCursor(item.expr.length);
+        const nodes = stringToNodes(item.expr);
+        setAst(nodes);
+        setCursor({ parentId: 'ROOT', slot: 'main', index: nodes.length });
         setResultText(item.result);
         setLastValue(item.value);
         setErrorText(null);
-      } else if (dir === 'down') {
+        setJustEvaluated(true);
+      } else if (dir === 'down' && mode === 'CALC') {
         if (history.length === 0 || historyIdx === -1) return;
         const nextIdx = historyIdx + 1;
         if (nextIdx >= history.length) {
           setHistoryIdx(-1);
-          setExpr('');
-          setCursor(0);
+          setAst([]);
+          setCursor(ROOT_CURSOR);
+          setResultText(null);
+          setLastExactText(null);
           return;
         }
         const item = history[nextIdx];
         setHistoryIdx(nextIdx);
-        setExpr(item.expr);
-        setCursor(item.expr.length);
+        const nodes = stringToNodes(item.expr);
+        setAst(nodes);
+        setCursor({ parentId: 'ROOT', slot: 'main', index: nodes.length });
         setResultText(item.result);
         setLastValue(item.value);
         setErrorText(null);
       }
     },
-    [expr.length, history, historyIdx, mode]
+    [
+      ast,
+      cursor,
+      distPages,
+      eqnCells.length,
+      eqnDim,
+      eqnPages.length,
+      eqnStep,
+      eqnType,
+      history,
+      historyIdx,
+      ineqStep,
+      justEvaluated,
+      matPages,
+      mode,
+      statPages,
+      statRows.length,
+      tblStep,
+      vecPages,
+    ]
   );
 
-  // Keyboard support (now includes A–F, x, y, M, :, , =)
+  // Physical keyboard support
   useEffect(() => {
-    if (!open || minimized) return;
+    if (!open || minimized || mode === 'OFF') return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
-      ) {
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-
       const k = e.key;
-      if (mode === 'MENU') {
-        const hit = MENU_ITEMS.find((m) => m.key === k.toUpperCase());
-        if (hit) { e.preventDefault(); openMode(hit.mode); return; }
-        if (k === 'ArrowLeft') { e.preventDefault(); handleDpad('left'); return; }
-        if (k === 'ArrowRight') { e.preventDefault(); handleDpad('right'); return; }
-        if (k === 'ArrowUp') { e.preventDefault(); handleDpad('up'); return; }
-        if (k === 'ArrowDown') { e.preventDefault(); handleDpad('down'); return; }
-        if (k === 'Enter') { e.preventDefault(); openMode(MENU_ITEMS[menuIndex].mode); return; }
-        if (k === 'Escape') { e.preventDefault(); setMode('COMP'); return; }
-        return;
-      }
-      if (mode !== 'COMP') {
-        if (k === 'Escape') { e.preventDefault(); setMode('COMP'); }
-        return;
-      }
-      if (/^[0-9.]$/.test(k)) { e.preventDefault(); insertText(k, true); }
-      else if (k === '+' || k === '-' || k === '*' || k === '/' || k === '^') {
-        e.preventDefault();
-        insertText(k === '*' ? '×' : k === '/' ? '÷' : k, false);
-      } else if (k === '(' || k === ')' || k === ',' || k === ':') {
+
+      if (/^[0-9.]$/.test(k)) { e.preventDefault(); insertText(k, true); return; }
+      if (k === '+') { e.preventDefault(); insertText('+', false); return; }
+      if (k === '-') { e.preventDefault(); insertText('−', false); return; }
+      if (k === '*') { e.preventDefault(); insertText('×', false); return; }
+      if (k === '/') { e.preventDefault(); insertAstFraction(); return; }
+      if (k === '^') { e.preventDefault(); insertAstContainer('power', false); return; }
+      if (k === '(' || k === ')' || k === ',' || k === ':') {
         e.preventDefault();
         insertText(k, k === '(');
-      } else if (['a', 'b', 'c', 'd', 'e', 'f'].includes(k.toLowerCase()) && k !== 'e') {
+        return;
+      }
+      if (k === 'i' && mode === 'COMPLEX') { e.preventDefault(); insertText('i', true); return; }
+      if (['a', 'b', 'c'].includes(k.toLowerCase()) && mode === 'MENU') {
         e.preventDefault();
         insertText(k.toUpperCase(), true);
-      } else if (k === 'e') {
-        e.preventDefault();
-        insertText('e', true);
-      } else if (k === 'E') {
-        e.preventDefault();
-        insertText('E', true);
-      } else if (k === 'x' || k === 'X' || k === 'y' || k === 'Y') {
-        e.preventDefault();
-        insertText(k.toLowerCase(), true);
-      } else if (k === 'M' || k === 'm') {
-        e.preventDefault();
-        insertText('M', true);
-      } else if (k === 'Enter') { e.preventDefault(); handleEvaluate(); }
-      else if (k === '=') {
-        e.preventDefault();
-        if (expr.includes('x') || /^[A-FMxy]$/.test(expr.trim()) || expr.includes(':')) insertText('=', false);
-        else handleEvaluate();
-      } else if (k === 'Backspace') { e.preventDefault(); handleDelete(); }
-      else if (k === 'Escape') { e.preventDefault(); handleClearAC(); }
-      else if (k === 'ArrowLeft') { e.preventDefault(); handleDpad('left'); }
-      else if (k === 'ArrowRight') { e.preventDefault(); handleDpad('right'); }
-      else if (k === 'ArrowUp') { e.preventDefault(); handleDpad('up'); }
-      else if (k === 'ArrowDown') { e.preventDefault(); handleDpad('down'); }
+        return;
+      }
+      if (k === 'Enter' || k === '=') { e.preventDefault(); handleEvaluate(); return; }
+      if (k === 'Backspace') { e.preventDefault(); handleDelete(); return; }
+      if (k === 'Escape') { e.preventDefault(); handleClearAC(); return; }
+      if (k === 'ArrowLeft') { e.preventDefault(); handleDpad('left'); return; }
+      if (k === 'ArrowRight') { e.preventDefault(); handleDpad('right'); return; }
+      if (k === 'ArrowUp') { e.preventDefault(); handleDpad('up'); return; }
+      if (k === 'ArrowDown') { e.preventDefault(); handleDpad('down'); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [expr, handleClearAC, handleDelete, handleDpad, handleEvaluate, insertText, menuIndex, minimized, mode, open, openMode]);
+  }, [handleClearAC, handleDelete, handleDpad, handleEvaluate, insertAstContainer, insertAstFraction, insertText, minimized, mode, open]);
 
+  // Dragging
   const onPointerDownHeader = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return;
     dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y };
@@ -919,7 +2036,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
     setPos({
-      x: Math.max(4, Math.min(window.innerWidth - 160, dragRef.current.origX + dx)),
+      x: Math.max(4, Math.min(window.innerWidth - 120, dragRef.current.origX + dx)),
       y: Math.max(4, Math.min(window.innerHeight - 60, dragRef.current.origY + dy)),
     });
   };
@@ -930,69 +2047,55 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     }
   };
 
-  // Computed outputs for advanced modes
-  const baseVal = parseBaseInput(baseInput, baseMode);
-  const baseVal2 = parseBaseInput(baseInput2, baseMode);
-  const baseComputed =
-    baseOp === 'NONE' || baseVal === null || baseVal2 === null
-      ? baseVal
-      : baseOp === 'AND'
-        ? (baseVal & baseVal2) >>> 0
-        : baseOp === 'OR'
-          ? (baseVal | baseVal2) >>> 0
-          : (baseVal ^ baseVal2) >>> 0;
+  // Precomputed table rows for Mode 9
+  const tableRows = useMemo(() => {
+    if (mode !== 'TABLE' || tblStep !== 'VIEW') return [];
+    const s = Number(tblRange[0]) || 1;
+    const e = Number(tblRange[1]) || 5;
+    const step = Number(tblRange[2]) || 1;
+    const fRes = buildFunctionTable(tblFx || 'x', s, e, step, angleUnit);
+    const gRes = tblGx.trim() ? buildFunctionTable(tblGx, s, e, step, angleUnit) : null;
+    if (!fRes.ok) return [];
+    return fRes.rows.map((r, i) => ({
+      x: r.x,
+      fx: r.fx,
+      gx: gRes?.ok ? gRes.rows[i]?.fx ?? '' : '',
+    }));
+  }, [angleUnit, mode, tblFx, tblGx, tblRange, tblStep]);
 
-  const tableResult = useMemo(
-    () => (mode === 'TABLE' ? buildFunctionTable(tblExpr, Number(tblStart), Number(tblEnd), Number(tblStep), angleUnit) : null),
-    [angleUnit, mode, tblEnd, tblExpr, tblStart, tblStep]
-  );
-  const poly2Sol = useMemo(
-    () => (mode === 'EQN' && eqnSub === 'POLY2' ? solveQuadratic(Number(poly2.a), Number(poly2.b), Number(poly2.c)) : null),
-    [eqnSub, mode, poly2]
-  );
-  const poly3Sol = useMemo(
-    () => (mode === 'EQN' && eqnSub === 'POLY3' ? solveCubic(Number(poly3.a), Number(poly3.b), Number(poly3.c), Number(poly3.d)) : null),
-    [eqnSub, mode, poly3]
-  );
-  const sys2Sol = useMemo(
-    () =>
-      mode === 'EQN' && eqnSub === 'SYS2'
-        ? solveLinearSystem2(Number(sys2.a1), Number(sys2.b1), Number(sys2.c1), Number(sys2.a2), Number(sys2.b2), Number(sys2.c2))
-        : null,
-    [eqnSub, mode, sys2]
-  );
-  const sys3Sol = useMemo(
-    () =>
-      mode === 'EQN' && eqnSub === 'SYS3'
-        ? solveLinearSystem3(sys3.map((r) => r.map(Number)))
-        : null,
-    [eqnSub, mode, sys3]
-  );
-  const statsOut = useMemo(() => {
-    if (mode !== 'STATS') return null;
-    const nums = statsInput
-      .split(/[\s,;]+/)
-      .map(Number)
-      .filter((n) => Number.isFinite(n));
-    if (nums.length === 0) return null;
-    const sorted = [...nums].sort((a, b) => a - b);
-    const sum = nums.reduce((s, v) => s + v, 0);
-    const mean = sum / nums.length;
-    const variance = nums.reduce((s, v) => s + (v - mean) ** 2, 0) / nums.length;
-    const sampleVar = nums.length > 1 ? nums.reduce((s, v) => s + (v - mean) ** 2, 0) / (nums.length - 1) : 0;
-    const mid = Math.floor(sorted.length / 2);
-    const median = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-    return {
-      n: nums.length,
-      sum: cleanNumber(sum),
-      mean: cleanNumber(mean),
-      sd: cleanNumber(Math.sqrt(variance)),
-      sampleSd: cleanNumber(Math.sqrt(sampleVar)),
-      median: cleanNumber(median),
-      min: sorted[0],
-      max: sorted[sorted.length - 1],
-    };
-  }, [mode, statsInput]);
+  const evalSheetDisplay = (raw: string, depth = 0): string => {
+    if (!raw) return '';
+    if (!raw.startsWith('=') || depth > 3) return raw;
+    const refExpr = raw.slice(1).toUpperCase().replace(/\b([A-C])([1-4])\b/g, (_, col: string, row: string) => {
+      const idx = (Number(row) - 1) * 3 + (col.charCodeAt(0) - 65);
+      return evalSheetDisplay(sheetCells[idx] || '0', depth + 1) || '0';
+    });
+    const res = evaluateExpression(refExpr, { angleUnit, ans, memory, vars });
+    return res.ok && res.value !== undefined ? formatCalcNumber(res.value) : 'ERR';
+  };
+
+  // Scroll arrows indicator in status bar
+  const hasUpArrow =
+    (mode === 'EQN' && eqnStep === 'RESULT' && eqnPageIdx > 0) ||
+    (mode === 'MATRIX' && matPages !== null && matPageIdx > 0) ||
+    (mode === 'VECTOR' && vecPages !== null && vecPageIdx > 0) ||
+    (mode === 'STATS' && statPages !== null && statPageIdx > 0) ||
+    (mode === 'DIST' && distPages !== null && distPageIdx > 0) ||
+    (mode === 'TABLE' && tblStep === 'VIEW' && tblScroll > 0) ||
+    (mode === 'CALC' && historyIdx > 0) ||
+    ((mode === 'CONST' || mode === 'CONV' || mode === 'RCL' || mode === 'OPTN') && listScroll > 0);
+
+  const hasDownArrow =
+    (mode === 'MENU') ||
+    (mode === 'EQN' && eqnStep === 'RESULT' && eqnPageIdx < eqnPages.length - 1) ||
+    (mode === 'MATRIX' && matPages !== null && matPageIdx < matPages.length - 1) ||
+    (mode === 'VECTOR' && vecPages !== null && vecPageIdx < vecPages.length - 1) ||
+    (mode === 'STATS' && statPages !== null && statPageIdx < statPages.length - 1) ||
+    (mode === 'DIST' && distPages !== null && distPageIdx < distPages.length - 1) ||
+    (mode === 'TABLE' && tblStep === 'VIEW' && tblScroll + 3 < tableRows.length) ||
+    (mode === 'CALC' && history.length > 0 && historyIdx === -1) ||
+    (mode === 'CONST' && listScroll + 4 < SCIENTIFIC_CONSTANTS.length) ||
+    (mode === 'CONV' && listScroll + 4 < UNIT_CONVERSIONS.length);
 
   if (!open) return null;
 
@@ -1001,8 +2104,10 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       <div
         role="region"
         aria-label="Máy tính khoa học thu gọn"
-        style={{ transform: `translate3d(${Math.max(8, pos.x)}px, ${Math.max(8, Math.min(pos.y, window.innerHeight - 56))}px, 0)` }}
-        className="fixed top-0 left-0 z-50 flex items-center gap-2 px-3 h-11 rounded-full bg-[#1C1F26] text-white border border-white/15 shadow-xl select-none"
+        style={{
+          transform: `translate3d(${Math.max(8, pos.x)}px, ${Math.max(8, Math.min(pos.y, window.innerHeight - 54))}px, 0)`,
+        }}
+        className="fixed top-0 left-0 z-50 flex items-center gap-2 px-3 h-10 rounded-full bg-[#25282c] text-white border border-[#d5dae0]/40 shadow-xl select-none"
       >
         <div
           onPointerDown={onPointerDownHeader}
@@ -1010,16 +2115,16 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
           onPointerUp={onPointerUpHeader}
           className="flex items-center gap-2 cursor-grab active:cursor-grabbing touch-none pr-1"
         >
-          <Calculator className="w-4 h-4 text-amber-400 shrink-0" />
-          <span className="text-xs font-semibold tracking-tight whitespace-nowrap">ONTHI-10 · 580</span>
-          <span className="font-mono text-xs text-emerald-300 tabular-nums max-w-[100px] truncate">
-            {errorText ? 'ERR' : resultText}
+          <Calculator className="w-4 h-4 text-[#e0a82e] shrink-0" />
+          <span className="text-[11px] font-bold tracking-wider whitespace-nowrap">ONTHI-10</span>
+          <span className="font-mono text-[11px] text-[#c4d0bb] tabular-nums max-w-[90px] truncate">
+            {mode === 'OFF' ? 'OFF' : errorText ? 'ERR' : resultText ?? ''}
           </span>
         </div>
         <button
           type="button"
           onClick={() => setMinimized(false)}
-          className="px-2 py-1 rounded-md bg-white/10 hover:bg-white/20 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+          className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[10px] font-semibold cursor-pointer"
         >
           Mở
         </button>
@@ -1027,7 +2132,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
           type="button"
           onClick={onClose}
           aria-label="Đóng máy tính"
-          className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-white/15 cursor-pointer"
+          className="inline-flex items-center justify-center w-6 h-6 rounded-full hover:bg-white/15 cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -1035,1301 +2140,1455 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     );
   }
 
+  const angleLetter = angleUnit === 'DEG' ? 'D' : angleUnit === 'RAD' ? 'R' : 'G';
+  const showComplexSquare = mode === 'COMPLEX' || (mode === 'OPTN' && prevAppMode === 'COMPLEX');
+
+  // Render active LCD content (pure monochrome ClassWiz styling, ZERO web form controls)
+  const renderLcdBody = (): ReactNode => {
+    if (mode === 'OFF') return null;
+
+    if (mode === 'MENU') {
+      const current = MENU_ITEMS[menuIndex];
+      return (
+        <div className="flex flex-col h-full justify-between px-[6px] pt-[1px] pb-[3px]">
+          {/* Title AT TOP of LCD per strict spec */}
+          <div className="text-[11.5px] font-mono font-bold leading-none text-[#141c13] tracking-[-0.02em] pb-[2px] flex items-center justify-between">
+            <span>{current.key}:{current.label}</span>
+          </div>
+          {/* 3 rows × 4 columns monochrome icon grid */}
+          <div className="grid grid-cols-4 gap-x-[4px] gap-y-[3px] flex-1 items-center">
+            {MENU_ITEMS.map((item, idx) => {
+              const active = idx === menuIndex;
+              return (
+                <div
+                  key={item.key}
+                  onClick={() => {
+                    setMenuIndex(idx);
+                    enterAppMode(item.mode);
+                  }}
+                  role="button"
+                  tabIndex={-1}
+                  title={`${item.key}:${item.label}`}
+                  className={`relative h-[24px] flex items-center justify-center cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#141c13] text-[#c4d0bb]'
+                      : 'bg-transparent text-[#141c13] border border-[#141c13]/25'
+                  }`}
+                >
+                  <div className="scale-[0.82] origin-center flex items-center justify-center">
+                    <ClassWizMenuIcon kind={item.icon} />
+                  </div>
+                  <span
+                    className={`absolute bottom-[0.5px] right-[1.5px] text-[7.5px] font-mono font-bold leading-none ${
+                      active ? 'text-[#c4d0bb]' : 'text-[#141c13]'
+                    }`}
+                  >
+                    {item.key}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    if (mode === 'CALC' || mode === 'COMPLEX') {
+      return (
+        <div className="flex flex-col justify-between h-full px-[7px] pt-[3px] pb-[4px]">
+          <div
+            ref={lcdViewportRef}
+            className="min-h-[38px] max-h-[58px] overflow-hidden flex items-start scroll-smooth"
+          >
+            <NaturalMathExpr
+              nodes={ast}
+              cursor={cursor}
+              showCursor={!justEvaluated && !errorText}
+              cursorRef={cursorRef}
+            />
+          </div>
+          <div className="flex items-end justify-between gap-2 min-h-[28px]">
+            <span className="text-[9.5px] font-mono text-[#141c13]/80 leading-none truncate">
+              {toastLine ?? ''}
+            </span>
+            <div className="text-right leading-none max-w-[235px] overflow-hidden">
+              {errorText ? (
+                <span className="font-mono text-[13px] font-bold text-[#141c13]">{errorText}</span>
+              ) : resultText !== null ? (
+                <div className={displayFmt === 'FACT' ? 'text-[16px]' : 'text-[22px]'}>
+                  <NaturalMathResult text={resultText} />
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (mode === 'EQN') {
+      if (eqnStep === 'TYPE') {
+        return (
+          <div className="px-[8px] pt-[6px] font-mono text-[12px] leading-[1.65] text-[#141c13] font-semibold">
+            <div
+              className="cursor-pointer hover:bg-[#141c13]/10"
+              onClick={() => { setEqnType('SYS'); setEqnStep('DIM'); }}
+            >
+              1:Hệ phương trình
+            </div>
+            <div
+              className="cursor-pointer hover:bg-[#141c13]/10"
+              onClick={() => { setEqnType('POLY'); setEqnStep('DIM'); }}
+            >
+              2:Phương trình
+            </div>
+          </div>
+        );
+      }
+      if (eqnStep === 'DIM') {
+        return (
+          <div className="px-[8px] pt-[6px] font-mono text-[12px] leading-[1.6] text-[#141c13]">
+            <div className="font-bold">
+              {eqnType === 'SYS' ? 'Số ẩn?' : 'Bậc?'}
+            </div>
+            <div className="pt-[2px]">
+              Chọn 2~4 (phím 2, 3, 4)
+            </div>
+            <div className="flex gap-3 pt-[4px] font-bold text-[11px]">
+              {[2, 3, 4].map((d) => (
+                <span
+                  key={d}
+                  onClick={() => openEqnGrid(eqnType, d)}
+                  className="cursor-pointer hover:bg-[#141c13] hover:text-[#c4d0bb] px-1"
+                >
+                  [{d}]
+                </span>
+              ))}
+            </div>
+          </div>
+        );
+      }
+      if (eqnStep === 'GRID') {
+        if (eqnType === 'POLY') {
+          const labels = eqnDim === 2 ? ['a', 'b', 'c'] : eqnDim === 3 ? ['a', 'b', 'c', 'd'] : ['a', 'b', 'c', 'd', 'e'];
+          const header = eqnDim === 2 ? 'ax²+bx+c=0' : eqnDim === 3 ? 'ax³+bx²+cx+d=0' : 'ax⁴+bx³+cx²+dx+e=0';
+          return (
+            <div className="px-[6px] pt-[4px] pb-[3px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+              <div className="text-[10.5px] font-bold tracking-tight">{header}</div>
+              <div className="grid border-t border-l border-[#141c13]/70" style={{ gridTemplateColumns: `repeat(${labels.length}, 1fr)` }}>
+                {labels.map((lb) => (
+                  <div key={lb} className="text-center text-[9.5px] font-bold border-r border-b border-[#141c13]/70 py-[1px] bg-[#141c13]/10">
+                    {lb}
+                  </div>
+                ))}
+                {labels.map((_, idx) => {
+                  const active = idx === eqnCursor;
+                  const val = active && eqnEditing ? eqnEditBuf : eqnCells[idx] ?? '0';
+                  return (
+                    <div
+                      key={idx}
+                      onClick={() => { setEqnCursor(idx); setEqnEditing(false); setEqnEditBuf(''); }}
+                      className={`text-right text-[11px] font-bold border-r border-b border-[#141c13]/70 px-[3px] py-[4px] cursor-pointer truncate tabular-nums ${
+                        active ? 'bg-[#141c13] text-[#c4d0bb]' : ''
+                      }`}
+                    >
+                      {val}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="text-[10px] text-right font-bold min-h-[14px]">
+                {eqnEditing ? eqnEditBuf : `${labels[eqnCursor]}=${eqnCells[eqnCursor] ?? '0'}`}
+              </div>
+            </div>
+          );
+        }
+        // SYS grid (dim × (dim+1))
+        const cols = eqnDim + 1;
+        const colNames = eqnDim === 2 ? ['x', 'y', '='] : eqnDim === 3 ? ['x', 'y', 'z', '='] : ['x', 'y', 'z', 't', '='];
+        const curRow = Math.floor(eqnCursor / cols);
+        const startRow = Math.max(0, curRow - 1);
+        const visibleRows = Math.min(2, eqnDim);
+        return (
+          <div className="px-[5px] pt-[3px] pb-[2px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+            <div className="grid border-t border-l border-[#141c13]/70" style={{ gridTemplateColumns: `repeat(${cols}, 1fr)` }}>
+              {colNames.map((cn, ci) => (
+                <div key={ci} className="text-center text-[9px] font-bold border-r border-b border-[#141c13]/70 bg-[#141c13]/10">
+                  {cn}
+                </div>
+              ))}
+              {Array.from({ length: visibleRows }).map((_, vr) => {
+                const r = startRow + vr;
+                return Array.from({ length: cols }).map((__, c) => {
+                  const idx = r * cols + c;
+                  const active = idx === eqnCursor;
+                  const val = active && eqnEditing ? eqnEditBuf : eqnCells[idx] ?? '0';
+                  return (
+                    <div
+                      key={idx}
+                      onClick={() => { setEqnCursor(idx); setEqnEditing(false); setEqnEditBuf(''); }}
+                      className={`text-right text-[10px] font-bold border-r border-b border-[#141c13]/70 px-[2px] py-[3px] truncate tabular-nums cursor-pointer ${
+                        active ? 'bg-[#141c13] text-[#c4d0bb]' : ''
+                      }`}
+                    >
+                      {val}
+                    </div>
+                  );
+                });
+              })}
+            </div>
+            <div className="text-[9.5px] flex justify-between font-bold leading-none">
+              <span>R{curRow + 1}C{(eqnCursor % cols) + 1}</span>
+              <span>{eqnEditing ? eqnEditBuf : eqnCells[eqnCursor] ?? '0'}</span>
+            </div>
+          </div>
+        );
+      }
+      // RESULT page — single value per screen, ▲▼ flips pages
+      const page = eqnPages[eqnPageIdx];
+      return (
+        <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+          <div className="text-[13px] font-bold leading-none">{page?.label ?? ''}</div>
+          <div className="text-right text-[23px] font-bold leading-none tabular-nums overflow-x-auto">
+            {page ? <NaturalMathResult text={page.value} /> : ''}
+          </div>
+        </div>
+      );
+    }
+
+    if (mode === 'INEQ') {
+      if (ineqStep === 'SIGN') {
+        return (
+          <div className="px-[7px] pt-[3px] font-mono text-[10.5px] leading-[1.48] font-semibold text-[#141c13]">
+            <div className="cursor-pointer hover:bg-[#141c13]/10" onClick={() => insertText('1')}>1:ax²+bx+c&gt;0</div>
+            <div className="cursor-pointer hover:bg-[#141c13]/10" onClick={() => insertText('2')}>2:ax²+bx+c&lt;0</div>
+            <div className="cursor-pointer hover:bg-[#141c13]/10" onClick={() => insertText('3')}>3:ax²+bx+c≥0</div>
+            <div className="cursor-pointer hover:bg-[#141c13]/10" onClick={() => insertText('4')}>4:ax²+bx+c≤0</div>
+          </div>
+        );
+      }
+      if (ineqStep === 'GRID') {
+        const sym = ineqOp === '>=' ? '≥' : ineqOp === '<=' ? '≤' : ineqOp;
+        return (
+          <div className="px-[6px] pt-[4px] pb-[3px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+            <div className="text-[10.5px] font-bold">ax²+bx+c{sym}0</div>
+            <div className="grid grid-cols-3 border-t border-l border-[#141c13]/70">
+              {['a', 'b', 'c'].map((lb) => (
+                <div key={lb} className="text-center text-[9.5px] font-bold border-r border-b border-[#141c13]/70 bg-[#141c13]/10">{lb}</div>
+              ))}
+              {[0, 1, 2].map((idx) => {
+                const active = idx === ineqCursor;
+                return (
+                  <div
+                    key={idx}
+                    onClick={() => { setIneqCursor(idx); setIneqEditing(false); setIneqEditBuf(''); }}
+                    className={`text-right text-[11px] font-bold border-r border-b border-[#141c13]/70 px-[3px] py-[4px] tabular-nums cursor-pointer ${
+                      active ? 'bg-[#141c13] text-[#c4d0bb]' : ''
+                    }`}
+                  >
+                    {active && ineqEditing ? ineqEditBuf : ineqCells[idx]}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="text-[9.5px] text-right font-bold">{ineqEditing ? ineqEditBuf : ''}</div>
+          </div>
+        );
+      }
+      return (
+        <div className="px-[8px] pt-[8px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+          <div className="text-[10px] font-bold">Nghiệm:</div>
+          <div className="text-right text-[14px] font-bold leading-snug">{ineqResult}</div>
+        </div>
+      );
+    }
+
+    if (mode === 'RATIO') {
+      return (
+        <div className="px-[6px] pt-[4px] pb-[4px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+          <div className="text-[11px] font-bold">a : b = X : d</div>
+          {ratioResult === null ? (
+            <div className="grid grid-cols-3 border-t border-l border-[#141c13]/70">
+              {['a', 'b', 'd'].map((lb) => (
+                <div key={lb} className="text-center text-[9.5px] font-bold border-r border-b border-[#141c13]/70 bg-[#141c13]/10">{lb}</div>
+              ))}
+              {[0, 1, 2].map((idx) => {
+                const active = idx === ratioCursor;
+                return (
+                  <div
+                    key={idx}
+                    onClick={() => { setRatioCursor(idx); setRatioEditing(false); setRatioEditBuf(''); }}
+                    className={`text-right text-[11px] font-bold border-r border-b border-[#141c13]/70 px-[3px] py-[4px] tabular-nums cursor-pointer ${
+                      active ? 'bg-[#141c13] text-[#c4d0bb]' : ''
+                    }`}
+                  >
+                    {active && ratioEditing ? ratioEditBuf : ratioCells[idx]}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex flex-col justify-between flex-1 pt-2">
+              <span className="text-[12px] font-bold">X=</span>
+              <span className="text-right text-[23px] font-bold leading-none tabular-nums">{ratioResult}</span>
+            </div>
+          )}
+          <div className="h-[10px]" />
+        </div>
+      );
+    }
+
+    if (mode === 'BASE') {
+      return (
+        <div className="px-[7px] pt-[4px] pb-[5px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+          <div className="flex justify-between text-[9.5px] font-bold">
+            <span>{baseMode}</span>
+            <span className="opacity-70">x²:D x^□:H log:B ln:O</span>
+          </div>
+          <div className="text-[14px] font-bold truncate">{baseExpr || '0'}</div>
+          <div className="text-right text-[20px] font-bold leading-none tabular-nums truncate">
+            {baseResult ?? ''}
+          </div>
+        </div>
+      );
+    }
+
+    if (mode === 'MATRIX') {
+      if (matPages) {
+        const p = matPages[matPageIdx];
+        return (
+          <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+            <div className="text-[12px] font-bold">{p.label}</div>
+            <div className="text-right text-[18px] font-bold leading-tight break-all">{p.value}</div>
+          </div>
+        );
+      }
+      return (
+        <div className="px-[8px] pt-[4px] pb-[3px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+          <div className="text-[10px] font-bold">MatA (2×2)</div>
+          <div className="grid grid-cols-2 border-t border-l border-[#141c13]/70 w-[160px] mx-auto">
+            {matCells.map((val, idx) => {
+              const active = idx === matCursor;
+              return (
+                <div
+                  key={idx}
+                  onClick={() => { setMatCursor(idx); setMatEditing(false); setMatEditBuf(''); }}
+                  className={`text-right text-[12px] font-bold border-r border-b border-[#141c13]/70 px-[5px] py-[4px] tabular-nums cursor-pointer ${
+                    active ? 'bg-[#141c13] text-[#c4d0bb]' : ''
+                  }`}
+                >
+                  {active && matEditing ? matEditBuf : val}
+                </div>
+              );
+            })}
+          </div>
+          <div className="text-[9.5px] text-right font-bold">{matEditing ? matEditBuf : 'Bấm = để tính'}</div>
+        </div>
+      );
+    }
+
+    if (mode === 'VECTOR') {
+      if (vecPages) {
+        const p = vecPages[vecPageIdx];
+        return (
+          <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+            <div className="text-[12px] font-bold">{p.label}</div>
+            <div className="text-right text-[20px] font-bold leading-none tabular-nums">{p.value}</div>
+          </div>
+        );
+      }
+      return (
+        <div className="px-[6px] pt-[3px] pb-[2px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+          <div className="grid grid-cols-4 border-t border-l border-[#141c13]/70 text-[10px]">
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 font-bold text-center">Vct</div>
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 font-bold text-center">x</div>
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 font-bold text-center">y</div>
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 font-bold text-center">z</div>
+            <div className="border-r border-b border-[#141c13]/70 font-bold text-center py-[3px]">u</div>
+            {[0, 1, 2].map((idx) => (
+              <div key={idx} className={`border-r border-b border-[#141c13]/70 text-right px-1 py-[3px] font-bold tabular-nums ${idx === vecCursor ? 'bg-[#141c13] text-[#c4d0bb]' : ''}`}>
+                {idx === vecCursor && vecEditing ? vecEditBuf : vecCells[idx]}
+              </div>
+            ))}
+            <div className="border-r border-b border-[#141c13]/70 font-bold text-center py-[3px]">v</div>
+            {[3, 4, 5].map((idx) => (
+              <div key={idx} className={`border-r border-b border-[#141c13]/70 text-right px-1 py-[3px] font-bold tabular-nums ${idx === vecCursor ? 'bg-[#141c13] text-[#c4d0bb]' : ''}`}>
+                {idx === vecCursor && vecEditing ? vecEditBuf : vecCells[idx]}
+              </div>
+            ))}
+          </div>
+          <div className="text-[9.5px] text-right font-bold">{vecEditing ? vecEditBuf : 'Bấm = để tính'}</div>
+        </div>
+      );
+    }
+
+    if (mode === 'STATS') {
+      if (statPages) {
+        const p = statPages[statPageIdx];
+        return (
+          <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+            <div className="text-[13px] font-bold">{p.label}</div>
+            <div className="text-right text-[23px] font-bold leading-none tabular-nums">{p.value}</div>
+          </div>
+        );
+      }
+      const start = Math.max(0, statCursor - 2);
+      return (
+        <div className="px-[7px] pt-[3px] font-mono text-[10.5px] text-[#141c13] h-full flex flex-col justify-between">
+          <div className="grid grid-cols-[24px_1fr] border-t border-l border-[#141c13]/70">
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 text-center font-bold">#</div>
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 text-center font-bold">x</div>
+            {statRows.slice(start, start + 3).map((val, i) => {
+              const rIdx = start + i;
+              const active = rIdx === statCursor;
+              return (
+                <div key={rIdx} className="contents">
+                  <div className="border-r border-b border-[#141c13]/70 text-center font-bold">{rIdx + 1}</div>
+                  <div className={`border-r border-b border-[#141c13]/70 text-right px-1.5 font-bold tabular-nums ${active ? 'bg-[#141c13] text-[#c4d0bb]' : ''}`}>
+                    {active && statEditing ? statEditBuf : val}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="text-[9px] text-right font-bold">Bấm = sau khi nhập</div>
+        </div>
+      );
+    }
+
+    if (mode === 'DIST') {
+      if (distPages) {
+        const p = distPages[distPageIdx];
+        return (
+          <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+            <div className="text-[12px] font-bold">{p.label}</div>
+            <div className="text-right text-[22px] font-bold leading-none tabular-nums">{p.value}</div>
+          </div>
+        );
+      }
+      return (
+        <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+          <div className="text-[11px] font-bold">Normal CD · Nhập z:</div>
+          <div className="text-right text-[20px] font-bold leading-none tabular-nums">{distBuf || '0'}</div>
+        </div>
+      );
+    }
+
+    if (mode === 'SPREADSHEET') {
+      const curRow = Math.floor(sheetCursor / 3);
+      const startRow = Math.max(0, Math.min(1, curRow - 1));
+      return (
+        <div className="px-[5px] pt-[2px] font-mono text-[9.5px] text-[#141c13] flex flex-col justify-between h-full">
+          <div className="grid grid-cols-[18px_1fr_1fr_1fr] border-t border-l border-[#141c13]/70">
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10" />
+            {['A', 'B', 'C'].map((c) => (
+              <div key={c} className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 text-center font-bold">{c}</div>
+            ))}
+            {[0, 1, 2].map((vr) => {
+              const r = startRow + vr;
+              return (
+                <div key={r} className="contents">
+                  <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 text-center font-bold">{r + 1}</div>
+                  {[0, 1, 2].map((c) => {
+                    const idx = r * 3 + c;
+                    const active = idx === sheetCursor;
+                    return (
+                      <div key={idx} className={`border-r border-b border-[#141c13]/70 text-right px-1 py-[2px] truncate font-bold tabular-nums ${active ? 'bg-[#141c13] text-[#c4d0bb]' : ''}`}>
+                        {active && sheetEditing ? sheetEditBuf : evalSheetDisplay(sheetCells[idx])}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+          <div className="text-[9.5px] flex justify-between font-bold leading-none">
+            <span>{['A', 'B', 'C'][sheetCursor % 3]}{Math.floor(sheetCursor / 3) + 1}</span>
+            <span>{sheetEditing ? sheetEditBuf : sheetCells[sheetCursor]}</span>
+          </div>
+        </div>
+      );
+    }
+
+    if (mode === 'TABLE') {
+      if (tblStep === 'FX' || tblStep === 'GX') {
+        return (
+          <div className="px-[7px] pt-[6px] font-mono text-[13px] font-bold text-[#141c13] flex flex-col justify-between h-full">
+            <div>{tblStep === 'FX' ? 'f(x)=' : 'g(x)='}</div>
+            <div className="text-[16px] pb-[6px] min-h-[26px]">
+              <NaturalMathExpr
+                nodes={stringToNodes(tblEditBuf)}
+                cursor={{ parentId: 'ROOT', slot: 'main', index: tblEditBuf.length }}
+                showCursor
+              />
+            </div>
+          </div>
+        );
+      }
+      if (tblStep === 'RANGE') {
+        const labels = ['Bắt đầu?', 'Kết thúc?', 'Bước?'];
+        return (
+          <div className="px-[8px] pt-[6px] pb-[6px] font-mono text-[#141c13] flex flex-col justify-between h-full">
+            <div className="text-[12px] font-bold">{labels[tblRangeIdx]}</div>
+            <div className="text-right text-[20px] font-bold tabular-nums">{tblEditBuf}</div>
+          </div>
+        );
+      }
+      return (
+        <div className="px-[5px] pt-[2px] font-mono text-[10px] text-[#141c13] h-full">
+          <div className="grid grid-cols-3 border-t border-l border-[#141c13]/70">
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 text-center font-bold">x</div>
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 text-center font-bold">f(x)</div>
+            <div className="border-r border-b border-[#141c13]/70 bg-[#141c13]/10 text-center font-bold">g(x)</div>
+            {tableRows.slice(tblScroll, tblScroll + 3).map((row, i) => (
+              <div key={i} className="contents">
+                <div className="border-r border-b border-[#141c13]/70 text-right px-1 font-bold tabular-nums">{row.x}</div>
+                <div className="border-r border-b border-[#141c13]/70 text-right px-1 font-bold tabular-nums">{row.fx}</div>
+                <div className="border-r border-b border-[#141c13]/70 text-right px-1 font-bold tabular-nums">{row.gx}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    if (mode === 'SETUP') {
+      return (
+        <div className="px-[8px] pt-[4px] font-mono text-[11.5px] leading-[1.55] font-semibold text-[#141c13]">
+          <div className="text-[10px] opacity-75">Đơn vị góc:</div>
+          {['1:Độ (D)', '2:Radian (R)', '3:Grad (G)'].map((lbl, i) => (
+            <div
+              key={lbl}
+              onClick={() => insertText(String(i + 1))}
+              className={`px-1 cursor-pointer ${i === listScroll % 3 ? 'bg-[#141c13] text-[#c4d0bb]' : ''}`}
+            >
+              {lbl}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (mode === 'OPTN') {
+      const items =
+        prevAppMode === 'COMPLEX'
+          ? ['1:Argument', '2:Conjugate', '3:Real Part', '4:Imag Part', '5:►r∠θ', '6:►a+bi']
+          : ['1:GCD(', '2:LCM(', '3:nPr(', '4:nCr(', '5:Abs(', '6:FACT', '7:Pol(', '8:Rec('];
+      const slice = items.slice(listScroll, listScroll + 4);
+      return (
+        <div className="px-[8px] pt-[4px] font-mono text-[11px] leading-[1.5] font-semibold text-[#141c13]">
+          {slice.map((line, i) => (
+            <div key={line} onClick={() => insertText(String(listScroll + i + 1))} className="cursor-pointer hover:bg-[#141c13]/10">
+              {line}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (mode === 'RCL') {
+      const slice = VAR_NAMES.slice(listScroll, listScroll + 4);
+      return (
+        <div className="px-[8px] pt-[4px] font-mono text-[10.5px] leading-[1.48] font-semibold text-[#141c13]">
+          {slice.map((vn, i) => (
+            <div
+              key={vn}
+              onClick={() => insertText(String(listScroll + i + 1))}
+              className="flex justify-between cursor-pointer hover:bg-[#141c13]/10"
+            >
+              <span>{listScroll + i + 1}:{vn}=</span>
+              <span className="tabular-nums">{formatCalcNumber(vars[vn])}</span>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (mode === 'CONST') {
+      const slice = SCIENTIFIC_CONSTANTS.slice(listScroll, listScroll + 4);
+      return (
+        <div className="px-[8px] pt-[4px] font-mono text-[10.5px] leading-[1.48] font-semibold text-[#141c13]">
+          {slice.map((c, i) => (
+            <div
+              key={c.symbol}
+              onClick={() => insertText(String(listScroll + i + 1))}
+              className="flex justify-between cursor-pointer hover:bg-[#141c13]/10"
+            >
+              <span>{listScroll + i + 1}:{c.symbol}</span>
+              <span className="truncate ml-2">{c.name}</span>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (mode === 'CONV') {
+      const slice = UNIT_CONVERSIONS.slice(listScroll, listScroll + 4);
+      return (
+        <div className="px-[8px] pt-[4px] font-mono text-[10.5px] leading-[1.48] font-semibold text-[#141c13]">
+          {slice.map((cv, i) => (
+            <div
+              key={cv.label}
+              onClick={() => insertText(String(listScroll + i + 1))}
+              className="cursor-pointer hover:bg-[#141c13]/10"
+            >
+              {listScroll + i + 1}:{cv.label}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    if (mode === 'RESET') {
+      return (
+        <div className="px-[8px] pt-[4px] font-mono text-[11px] leading-[1.55] font-semibold text-[#141c13]">
+          <div className="font-bold">Reset?</div>
+          <div className="cursor-pointer hover:bg-[#141c13]/10" onClick={() => insertText('1')}>1:Bộ nhớ biến</div>
+          <div className="cursor-pointer hover:bg-[#141c13]/10" onClick={() => insertText('2')}>2:Lịch sử</div>
+          <div className="cursor-pointer hover:bg-[#141c13]/10" onClick={() => insertText('3')}>3:Khởi tạo tất cả</div>
+        </div>
+      );
+    }
+
+    if (mode === 'INT') {
+      if (intStep === 'RES') {
+        return (
+          <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+            <div className="text-[11px] font-bold">∫({intFx})dx</div>
+            <div className="text-right text-[22px] font-bold tabular-nums">{intOut}</div>
+          </div>
+        );
+      }
+      return (
+        <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+          <div className="text-[11px] font-bold">
+            {intStep === 'FX' ? '∫ f(x)dx · Nhập f(x):' : intStep === 'A' ? 'Cận dưới a:' : 'Cận trên b:'}
+          </div>
+          <div className="text-right text-[18px] font-bold truncate">
+            {intStep === 'FX' ? intFx || 'x' : intStep === 'A' ? intA || '0' : intB || '1'}
+          </div>
+        </div>
+      );
+    }
+
+    // DERIV
+    if (derivStep === 'RES') {
+      return (
+        <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+          <div className="text-[11px] font-bold">d/dx({derivFx})|{derivX0}</div>
+          <div className="text-right text-[22px] font-bold tabular-nums">{derivOut}</div>
+        </div>
+      );
+    }
+    return (
+      <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
+        <div className="text-[11px] font-bold">{derivStep === 'FX' ? 'd/dx · Nhập f(x):' : 'Tại x='}</div>
+        <div className="text-right text-[18px] font-bold truncate">
+          {derivStep === 'FX' ? derivFx || 'x^2' : derivX0 || '0'}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div
       role="dialog"
       aria-label="Máy tính khoa học ONTHI-10 Scientific 580"
       style={{
-        width: CALC_WIDTH,
-        maxWidth: 'calc(100vw - 16px)',
-        transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
+        width: CHASSIS_W,
+        height: CHASSIS_H,
+        transform: `translate3d(${pos.x}px, ${pos.y}px, 0) scale(${scale})`,
+        transformOrigin: 'top left',
       }}
-      className="fixed top-0 left-0 z-50 select-none will-change-transform rounded-[26px] shadow-[0_24px_60px_rgba(0,0,0,0.44),0_4px_12px_rgba(0,0,0,0.28)] border border-[#4B5563]/60 overflow-hidden bg-gradient-to-b from-[#D4D8DD] via-[#1C1E23] to-[#C8CDD3] p-[3px]"
+      className="fixed top-0 left-0 z-50 select-none will-change-transform rounded-[30px] p-[4px] shadow-[0_28px_64px_rgba(0,0,0,0.58),0_6px_16px_rgba(0,0,0,0.35)]"
     >
+      {/* Thin white/silver outer chassis rim wrapping the entire body like authentic fx-580VN X */}
       <div
-        className="rounded-[23px] px-4 pt-2.5 pb-2.5 text-white"
+        className="relative w-full h-full rounded-[27px] overflow-hidden flex flex-col"
         style={{
-          backgroundColor: '#1E2025',
-          backgroundImage:
-            'linear-gradient(135deg, rgba(255,255,255,0.03) 25%, transparent 25%), linear-gradient(225deg, rgba(255,255,255,0.03) 25%, transparent 25%), linear-gradient(45deg, rgba(0,0,0,0.18) 25%, transparent 25%), linear-gradient(315deg, rgba(0,0,0,0.18) 25%, #1E2025 25%)',
-          backgroundSize: '8px 8px',
+          background: 'linear-gradient(180deg, #eff2f5 0%, #d4dae1 18%, #e4e8ed 50%, #c8cfd7 88%, #eef1f5 100%)',
+          padding: '2.5px',
         }}
       >
-        {/* Draggable Branding Bar */}
-        <div
-          onPointerDown={onPointerDownHeader}
-          onPointerMove={onPointerMoveHeader}
-          onPointerUp={onPointerUpHeader}
-          className="flex items-center justify-between gap-2 pb-1.5 cursor-grab active:cursor-grabbing touch-none"
-        >
-          <div className="flex items-baseline gap-1.5 whitespace-nowrap">
-            <span className="text-[14px] font-bold tracking-[0.06em] text-white">ONTHI-10</span>
-            <span className="text-white/35 text-xs">|</span>
-            <span className="text-[11px] font-semibold tracking-[0.12em] text-[#CBD5E1]">
-              SCIENTIFIC 580
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setMinimized(true)}
-              aria-label="Thu gọn máy tính"
-              title="Thu gọn"
-              className="inline-flex items-center justify-center w-6.5 h-6.5 rounded-full bg-white/10 hover:bg-white/20 text-[#CBD5E1] cursor-pointer"
+        <div className="relative w-full h-full rounded-[24.5px] overflow-hidden flex flex-col bg-[#16181b]">
+          {/* ================= UPPER ZONE: Brushed Dark Gray Metallic Faceplate (#25282c) ================= */}
+          <div
+            className="relative px-[16px] pt-[10px] pb-[8px] shrink-0 select-none"
+            style={{
+              backgroundColor: '#25282c',
+              backgroundImage:
+                'repeating-linear-gradient(90deg, rgba(255,255,255,0.018) 0px, rgba(255,255,255,0.018) 1px, transparent 1px, transparent 3px), linear-gradient(180deg, #2e3237 0%, #25282c 55%, #1e2125 100%)',
+            }}
+          >
+            {/* Dedicated DRAG HANDLE Strip: ONLY this top title bar moves the calculator */}
+            <div
+              onPointerDown={onPointerDownHeader}
+              onPointerMove={onPointerMoveHeader}
+              onPointerUp={onPointerUpHeader}
+              onPointerCancel={onPointerUpHeader}
+              className="flex items-center justify-between px-[4px] pb-[6px] mb-[2px] cursor-grab active:cursor-grabbing touch-none select-none"
+              title="Kéo để di chuyển máy tính"
             >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Đóng máy tính (Alt+C)"
-              title="Đóng (Alt+C)"
-              className="inline-flex items-center justify-center w-6.5 h-6.5 rounded-full bg-white/10 hover:bg-rose-500 text-[#CBD5E1] hover:text-white cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Glossy Bezel + High-Resolution Dot-Matrix LCD Screen */}
-        <div className="rounded-[12px] bg-[#0B0D10] p-[6px] shadow-[inset_0_2px_6px_rgba(0,0,0,0.85)] border border-white/10 mb-1.5">
-          <div className="rounded-[6px] bg-gradient-to-b from-[#DFE8D9] to-[#CED9C7] text-[#142013] px-3 py-2 min-h-[168px] max-h-[240px] flex flex-col justify-between shadow-[inset_0_2px_5px_rgba(20,32,19,0.22)] overflow-hidden">
-            {/* Status strip */}
-            <div className="flex items-center justify-between text-[9.5px] font-mono font-bold tracking-tight leading-none pb-1.5 border-b border-[#142013]/15 shrink-0">
-              <div className="flex items-center gap-1">
-                <span className={`px-1 rounded-[2px] ${shift ? 'bg-[#CA8A04] text-white' : 'text-[#142013]/25'}`}>S</span>
-                <span className={`px-1 rounded-[2px] ${alpha ? 'bg-[#E11D48] text-white' : 'text-[#142013]/25'}`}>A</span>
-                <span className={`px-1 rounded-[2px] ${stoPending ? 'bg-[#142013] text-[#DFE8D9] animate-pulse' : 'text-[#142013]/25'}`}>STO</span>
-                <span className={`px-1 rounded-[2px] ${memory !== 0 ? 'bg-[#142013] text-[#DFE8D9]' : 'text-[#142013]/25'}`}>M</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {mode !== 'COMP' && (
-                  <button
-                    type="button"
-                    onClick={() => setMode('COMP')}
-                    className="px-1 rounded-[2px] border border-[#142013]/40 text-[#142013] hover:bg-[#142013]/15 cursor-pointer"
-                  >
-                    COMP
-                  </button>
-                )}
-                {mode !== 'MENU' && (
-                  <button
-                    type="button"
-                    onClick={() => setMode('MENU')}
-                    className="px-1 rounded-[2px] border border-[#142013]/40 text-[#142013] hover:bg-[#142013]/15 cursor-pointer"
-                  >
-                    MENU
-                  </button>
-                )}
+              <span className="text-[15px] font-extrabold tracking-[0.05em] text-[#f8fafc] leading-none pointer-events-none">
+                ONTHI-10
+              </span>
+              <div className="flex items-center gap-1 opacity-55 hover:opacity-100 transition-opacity">
                 <button
                   type="button"
-                  onClick={() => setAngleUnit((u) => (u === 'DEG' ? 'RAD' : 'DEG'))}
-                  className="px-1 rounded-[2px] bg-[#142013] text-[#DFE8D9] cursor-pointer"
+                  onClick={() => setMinimized(true)}
+                  aria-label="Thu gọn máy tính"
+                  title="Thu gọn"
+                  className="w-[18px] h-[16px] rounded-full bg-black/55 hover:bg-black text-white/90 inline-flex items-center justify-center cursor-pointer touch-manipulation select-none"
                 >
-                  {angleUnit}
+                  <Minus className="w-2.5 h-2.5 pointer-events-none" />
                 </button>
-                <span>{mode === 'CALC_VAR' ? 'CALC' : mode}</span>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Đóng máy tính (Alt+C)"
+                  title="Đóng (Alt+C)"
+                  className="w-[18px] h-[16px] rounded-full bg-black/55 hover:bg-rose-600 text-white/90 inline-flex items-center justify-center cursor-pointer touch-manipulation select-none"
+                >
+                  <X className="w-2.5 h-2.5 pointer-events-none" />
+                </button>
+              </div>
+              <span className="text-[9.5px] font-semibold tracking-[0.07em] text-[#e2e8f0] leading-none pointer-events-none">
+                SCIENTIFIC 580
+              </span>
+            </div>
+
+            {/* CLASSWIZ centered above screen bezel */}
+            <div className="text-center mb-[4px] leading-none pointer-events-none select-none">
+              <span
+                className="text-[10px] font-semibold tracking-[0.28em] uppercase"
+                style={{ color: '#c48f8e' }}
+              >
+                CLASSWIZ
+              </span>
+            </div>
+
+            {/* Glossy Black Bezel + High-Contrast ClassWiz LCD (#c4d0bb, ~112px tall) */}
+            <div className="rounded-[10px] bg-gradient-to-b from-[#060708] via-[#0e1013] to-[#050607] p-[6px] shadow-[inset_0_2px_4px_rgba(255,255,255,0.08),0_2px_6px_rgba(0,0,0,0.65)] border border-white/10">
+              <div
+                className="relative w-full h-[112px] rounded-[4px] overflow-hidden flex flex-col"
+                style={{
+                  backgroundColor: mode === 'OFF' ? '#9fa997' : '#c4d0bb',
+                  backgroundImage:
+                    mode === 'OFF'
+                      ? 'none'
+                      : 'linear-gradient(180deg, rgba(20,28,19,0.12) 0%, rgba(196,208,187,0) 14%), radial-gradient(circle at 50% 50%, rgba(255,255,255,0.07), transparent 75%)',
+                  boxShadow: 'inset 0 3px 6px rgba(10,16,10,0.28), inset 0 -1px 2px rgba(255,255,255,0.15)',
+                }}
+              >
+                {/* Status Bar: pixel square indicators ONLY — NO MENU/DEG/COMP/COMPLEX/EQN text! */}
+                {mode !== 'OFF' && (
+                  <div className="h-[13px] px-[5px] pt-[2px] flex items-center justify-between shrink-0 leading-none">
+                    {/* Left: [S] [A] [M] [STO] [RCL] */}
+                    <div className="flex items-center gap-[3px]">
+                      <PixelBadge label="S" active={shift} />
+                      <PixelBadge label="A" active={alpha} />
+                      <PixelBadge label="M" active={memory !== 0} />
+                      <PixelBadge label="STO" active={stoPending} wide />
+                      <PixelBadge label="RCL" active={rclActive} wide />
+                    </div>
+                    {/* Center: black square [i] ONLY in Mode 2 Complex */}
+                    <div className="flex items-center justify-center">
+                      {showComplexSquare && <PixelBadge label="i" active />}
+                    </div>
+                    {/* Right: [D]/[R]/[G] and scroll arrows ◄ ▲ ▼ ► */}
+                    <div className="flex items-center gap-[2px]">
+                      <PixelBadge label={angleLetter} active />
+                      <span className="inline-flex items-center gap-[0.5px] text-[6.5px] font-mono font-bold text-[#141c13] justify-end">
+                        <span className={lcdArrows.left ? 'opacity-100' : 'opacity-0'}>◄</span>
+                        <span className={hasUpArrow || lcdArrows.up ? 'opacity-100' : 'opacity-0'}>▲</span>
+                        <span className={hasDownArrow || lcdArrows.down ? 'opacity-100' : 'opacity-0'}>▼</span>
+                        <span className={lcdArrows.right ? 'opacity-100' : 'opacity-0'}>►</span>
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* LCD Main Area */}
+                <div className="flex-1 min-h-0 overflow-hidden">{renderLcdBody()}</div>
               </div>
             </div>
 
-            {/* LCD Body */}
-            <div className="flex-1 flex flex-col justify-between pt-1.5 overflow-y-auto min-h-0">
-              {mode === 'COMP' && (
-                <>
-                  <div className="text-[15.5px] min-h-[28px] leading-snug overflow-x-auto text-left">
-                    {renderNaturalExpr(expr, cursor, !justEvaluated)}
-                  </div>
-                  <div className="flex items-end justify-between gap-2 pt-2">
-                    <span className="text-[10.5px] font-mono text-[#142013]/75 truncate">
-                      {optnNote ?? (stoPending ? 'Chọn biến A–F, x, y, M' : alpha ? 'ALPHA: Chữ / Biến / =' : shift ? 'SHIFT: Hàm vàng' : displayFmt !== 'DEC' ? displayFmt : historyIdx !== -1 ? `H:${historyIdx + 1}/${history.length}` : '')}
+            {/* Authentic Single-Row Navigation Cluster: [SHIFT ALPHA] [▲▼◄►] [MENU/SETUP ON] */}
+            <div className="grid grid-cols-[1fr_auto_1fr] items-start gap-[8px] mt-[10px] mb-[4px]">
+              {/* Left Pair: SHIFT and ALPHA side-by-side on ONE horizontal row */}
+              <div className="flex flex-row items-center justify-center gap-[14px] pt-[6px]">
+                <SilverPillButton
+                  legend={<span className="text-[#e0a82e]">SHIFT</span>}
+                  active={shift}
+                  activeRing="ring-[#e0a82e]/70"
+                  ariaLabel="SHIFT"
+                  onClick={() => {
+                    if (mode === 'OFF') return;
+                    setShift((s) => !s);
+                    setAlpha(false);
+                    setStoPending(false);
+                  }}
+                />
+                <SilverPillButton
+                  legend={<span className="text-[#e85370]">ALPHA</span>}
+                  active={alpha}
+                  activeRing="ring-[#e85370]/70"
+                  ariaLabel="ALPHA"
+                  onClick={() => {
+                    if (mode === 'OFF') return;
+                    setAlpha((a) => !a);
+                    setShift(false);
+                    setStoPending(false);
+                  }}
+                />
+              </div>
+
+              {/* Center Column: Tight compact 4-arrow cross (+) */}
+              <div className="grid grid-cols-3 grid-rows-3 place-items-center gap-[1.5px]">
+                <div />
+                <ArrowNavButton dir="up" label="▲" ariaLabel="Lên" onClick={() => handleDpad('up')} />
+                <div />
+                <ArrowNavButton dir="left" label="◄" ariaLabel="Trái" onClick={() => handleDpad('left')} />
+                <div className="w-[8px] h-[8px] rounded-full bg-[#181b1f] border border-white/10" aria-hidden="true" />
+                <ArrowNavButton dir="right" label="►" ariaLabel="Phải" onClick={() => handleDpad('right')} />
+                <div />
+                <ArrowNavButton dir="down" label="▼" ariaLabel="Xuống" onClick={() => handleDpad('down')} />
+                <div />
+              </div>
+
+              {/* Right Pair: MENU (with yellow SETUP beside it) and ON side-by-side on ONE horizontal row */}
+              <div className="flex flex-row items-center justify-center gap-[18px] pt-[6px]">
+                <SilverPillButton
+                  legend={
+                    <span className="relative inline-flex items-center justify-center">
+                      <span className="text-[#f1f5f9]">MENU</span>
+                      <span className="absolute left-full ml-[2px] text-[6px] text-[#e0a82e] whitespace-nowrap">
+                        SETUP
+                      </span>
                     </span>
-                    <span className={`font-mono font-bold tabular-nums text-right ${displayFmt === 'FACT' ? 'text-[19px] leading-tight' : errorText ? 'text-[13px] text-[#7F1D1D]' : 'text-[28px] leading-none'} truncate`}>
-                      {errorText ?? resultText}
-                    </span>
-                  </div>
-                </>
-              )}
-
-              {/* 12-Mode ClassWiz MENU Grid (3 × 4) */}
-              {mode === 'MENU' && (
-                <div className="flex flex-col justify-between h-full gap-1.5">
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {MENU_ITEMS.map((item, idx) => {
-                      const active = idx === menuIndex;
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          onClick={() => {
-                            setMenuIndex(idx);
-                            openMode(item.mode);
-                          }}
-                          className={`relative h-[34px] rounded-[4px] border flex items-center justify-center cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-[#142013] text-[#DFE8D9] border-[#142013]'
-                              : 'bg-white/25 text-[#142013] border-[#142013]/30 hover:bg-[#142013]/15'
-                          }`}
-                          title={`${item.key}: ${item.label}`}
-                        >
-                          <ModeIcon kind={item.icon} />
-                          <span className={`absolute bottom-[1.5px] right-[2.5px] text-[8.5px] font-mono font-bold leading-none ${active ? 'text-[#DFE8D9]' : 'text-[#142013]/80'}`}>
-                            {item.key}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="text-[12px] font-mono font-bold leading-none pt-1.5 border-t border-[#142013]/20 flex items-center justify-between">
-                    <span>{MENU_ITEMS[menuIndex].key}:{MENU_ITEMS[menuIndex].label}</span>
-                    <span className="text-[9.5px] opacity-65">Bấm phím/ô</span>
-                  </div>
-                </div>
-              )}
-
-              {/* OPTN Quick Function Palette */}
-              {mode === 'OPTN' && (
-                <div className="space-y-1.5 font-mono text-[10px]">
-                  <div className="font-bold text-[10.5px]">OPTN — Hàm mở rộng (fx-580VN X)</div>
-                  <div className="grid grid-cols-4 gap-1">
-                    {[
-                      { label: 'GCD(', insert: 'GCD(' },
-                      { label: 'LCM(', insert: 'LCM(' },
-                      { label: 'nPr(', insert: 'nPr(' },
-                      { label: 'nCr(', insert: 'nCr(' },
-                      { label: 'Ran#', insert: 'Ran#' },
-                      { label: 'RanInt(', insert: 'RanInt#(' },
-                      { label: 'Abs(', insert: 'abs(' },
-                      { label: 'Rnd(', insert: 'Rnd(' },
-                      { label: 'Int(', insert: 'Int(' },
-                      { label: 'Intg(', insert: 'Intg(' },
-                      { label: 'mod(', insert: 'mod(' },
-                      { label: 'log(a,b)', insert: 'log(' },
-                      { label: 'Pol(', insert: 'Pol(' },
-                      { label: 'Rec(', insert: 'Rec(' },
-                      { label: 'FACT', action: () => { setMode('COMP'); const f = factorizeInteger(lastValue); if (f) { setResultText(f); setDisplayFmt('FACT'); } else flashNote('Cần số nguyên'); } },
-                      { label: 'EQN', action: () => openMode('EQN') },
-                    ].map((opt) => (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        onClick={() => {
-                          if (opt.action) opt.action();
-                          else if (opt.insert) { setMode('COMP'); insertText(opt.insert, true); }
-                        }}
-                        className="px-1 py-1 rounded border border-[#142013]/35 hover:bg-[#142013] hover:text-[#DFE8D9] font-bold cursor-pointer truncate"
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* RCL: Variable Memory Viewer */}
-              {mode === 'RCL' && (
-                <div className="space-y-1.5 font-mono text-[10.5px]">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold">Biến nhớ (Bấm để chèn)</span>
-                    <button
-                      type="button"
-                      onClick={() => { setVars({ ...DEFAULT_VARS }); flashNote('Đã xóa biến'); }}
-                      className="underline cursor-pointer text-[9.5px]"
-                    >
-                      Xóa hết
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {VAR_NAMES.map((vn) => (
-                      <button
-                        key={vn}
-                        type="button"
-                        onClick={() => { setMode('COMP'); insertText(vn, true); }}
-                        className="flex items-center justify-between px-1.5 py-1 rounded bg-[#142013]/10 hover:bg-[#142013] hover:text-[#DFE8D9] cursor-pointer tabular-nums"
-                      >
-                        <b>{vn}</b>
-                        <span className="truncate ml-1">{formatCalcNumber(vars[vn])}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* CONST: Scientific Constants */}
-              {mode === 'CONST' && (
-                <div className="space-y-1 font-mono text-[10px]">
-                  <div className="font-bold">Hằng số khoa học (CONST)</div>
-                  <div className="grid grid-cols-2 gap-1 max-h-[112px] overflow-y-auto">
-                    {SCIENTIFIC_CONSTANTS.map((c) => (
-                      <button
-                        key={c.symbol}
-                        type="button"
-                        onClick={() => { setMode('COMP'); insertText(c.value, true); flashNote(`${c.symbol} (${c.unit || 'hằng số'})`); }}
-                        className="flex items-center justify-between px-1.5 py-1 rounded border border-[#142013]/30 hover:bg-[#142013] hover:text-[#DFE8D9] cursor-pointer text-left"
-                        title={c.name}
-                      >
-                        <span className="font-bold">{c.symbol}</span>
-                        <span className="text-[9px] truncate ml-1">{c.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* CONV: Unit Conversions applied to lastValue */}
-              {mode === 'CONV' && (
-                <div className="space-y-1 font-mono text-[10px]">
-                  <div className="font-bold">Đổi đơn vị từ {formatCalcNumber(lastValue)}</div>
-                  <div className="grid grid-cols-2 gap-1 max-h-[112px] overflow-y-auto">
-                    {UNIT_CONVERSIONS.map((cv) => {
-                      const out = cleanNumber(cv.convert(lastValue));
-                      return (
-                        <button
-                          key={cv.label}
-                          type="button"
-                          onClick={() => {
-                            setPreAns(ans);
-                            setAns(out);
-                            setLastValue(out);
-                            setResultText(formatCalcNumber(out));
-                            setDisplayFmt('DEC');
-                            setMode('COMP');
-                            flashNote(`${cv.label} (${cv.unit})`);
-                          }}
-                          className="flex items-center justify-between px-1.5 py-1 rounded border border-[#142013]/30 hover:bg-[#142013] hover:text-[#DFE8D9] cursor-pointer"
-                        >
-                          <span className="font-bold">{cv.label}</span>
-                          <span className="tabular-nums text-[9.5px]">{formatCalcNumber(out)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* CALC Variable Prompt */}
-              {mode === 'CALC_VAR' && (
-                <div className="space-y-1.5 font-mono text-[10.5px]">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold truncate">CALC: {formatExprForDisplay(expr)}</span>
-                    <button type="button" onClick={() => setMode('COMP')} className="underline cursor-pointer shrink-0 ml-1">Xong</button>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(Object.keys(calcDraftVars) as VarName[]).map((vn) => (
-                      <label key={vn} className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5">
-                        <b>{vn}=</b>
-                        <input
-                          type="number"
-                          step="any"
-                          value={calcDraftVars[vn] ?? '0'}
-                          onChange={(e) => {
-                            const nextDraft = { ...calcDraftVars, [vn]: e.target.value };
-                            setCalcDraftVars(nextDraft);
-                            const evalVars: CalcVars = { ...vars };
-                            for (const k of Object.keys(nextDraft) as VarName[]) {
-                              evalVars[k] = Number(nextDraft[k]) || 0;
-                            }
-                            setVars(evalVars);
-                            const r = evaluateExpression(expr, { angleUnit, ans, preAns, memory: evalVars.M, vars: evalVars });
-                            if (r.ok && r.value !== undefined) {
-                              setCalcVarResult(formatCalcNumber(r.value));
-                              setLastValue(r.value);
-                              setResultText(formatCalcNumber(r.value));
-                            } else {
-                              setCalcVarResult(r.error ?? 'ERROR');
-                            }
-                          }}
-                          className="w-full bg-transparent outline-none font-bold tabular-nums"
-                        />
-                      </label>
-                    ))}
-                  </div>
-                  <div className="font-bold text-[14px] border-t border-[#142013]/20 pt-1">
-                    = {calcVarResult ?? '0'}
-                  </div>
-                </div>
-              )}
-
-              {/* RESET Menu */}
-              {mode === 'RESET' && (
-                <div className="space-y-1.5 font-mono text-[11px]">
-                  <div className="font-bold">RESET (SHIFT + 9)</div>
-                  <div className="grid grid-cols-1 gap-1">
-                    <button
-                      type="button"
-                      onClick={() => { setVars({ ...DEFAULT_VARS }); setMode('COMP'); flashNote('Đã xóa biến A–F, x, y, M'); }}
-                      className="p-1.5 rounded border border-[#142013]/40 hover:bg-[#142013] hover:text-[#DFE8D9] text-left font-bold cursor-pointer"
-                    >
-                      1: Xóa bộ nhớ biến (A–F, x, y, M)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setHistory([]); setHistoryIdx(-1); setMode('COMP'); flashNote('Đã xóa lịch sử phép tính'); }}
-                      className="p-1.5 rounded border border-[#142013]/40 hover:bg-[#142013] hover:text-[#DFE8D9] text-left font-bold cursor-pointer"
-                    >
-                      2: Xóa lịch sử phép tính
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setVars({ ...DEFAULT_VARS });
-                        setHistory([]);
-                        setHistoryIdx(-1);
-                        setAns(0);
-                        setPreAns(0);
-                        setLastValue(0);
-                        setExpr('');
-                        setCursor(0);
-                        setResultText('0');
-                        setAngleUnit('DEG');
-                        setMode('COMP');
-                        flashNote('Reset hoàn tất');
-                      }}
-                      className="p-1.5 rounded border border-[#142013]/40 hover:bg-[#142013] hover:text-[#DFE8D9] text-left font-bold cursor-pointer"
-                    >
-                      3: Khởi tạo lại tất cả (All)
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Mode 2: Complex */}
-              {mode === 'COMPLEX' && (() => {
-                const a = Number(cplx.a) || 0, b = Number(cplx.b) || 0;
-                const c = Number(cplx.c) || 0, d = Number(cplx.d) || 0;
-                let re = 0, im = 0, err = false;
-                if (cplx.op === '+') { re = a + c; im = b + d; }
-                else if (cplx.op === '-') { re = a - c; im = b - d; }
-                else if (cplx.op === '×') { re = a * c - b * d; im = a * d + b * c; }
-                else {
-                  const den = c * c + d * d;
-                  if (den === 0) err = true;
-                  else { re = (a * c + b * d) / den; im = (b * c - a * d) / den; }
-                }
-                const mod = Math.hypot(a, b);
-                const argRad = Math.atan2(b, a);
-                const arg = angleUnit === 'DEG' ? (argRad * 180) / Math.PI : argRad;
-                return (
-                  <div className="space-y-1.5 font-mono text-[11px]">
-                    <div className="flex items-center gap-1.5">
-                      <input type="number" step="any" value={cplx.a} onChange={(e) => setCplx((p) => ({ ...p, a: e.target.value }))} className="w-12 bg-[#142013]/10 rounded px-1.5 py-0.5 outline-none tabular-nums" />
-                      <span>+</span>
-                      <input type="number" step="any" value={cplx.b} onChange={(e) => setCplx((p) => ({ ...p, b: e.target.value }))} className="w-12 bg-[#142013]/10 rounded px-1.5 py-0.5 outline-none tabular-nums" />
-                      <span>i</span>
-                      <button
-                        type="button"
-                        onClick={() => setCplx((p) => ({ ...p, op: p.op === '+' ? '-' : p.op === '-' ? '×' : p.op === '×' ? '÷' : '+' }))}
-                        className="px-2 py-0.5 rounded bg-[#142013] text-[#DFE8D9] cursor-pointer font-bold"
-                      >
-                        {cplx.op}
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <input type="number" step="any" value={cplx.c} onChange={(e) => setCplx((p) => ({ ...p, c: e.target.value }))} className="w-12 bg-[#142013]/10 rounded px-1.5 py-0.5 outline-none tabular-nums" />
-                      <span>+</span>
-                      <input type="number" step="any" value={cplx.d} onChange={(e) => setCplx((p) => ({ ...p, d: e.target.value }))} className="w-12 bg-[#142013]/10 rounded px-1.5 py-0.5 outline-none tabular-nums" />
-                      <span>i</span>
-                      <span className="ml-auto text-[9.5px]">|z₁|={formatCalcNumber(mod)} ∠{formatCalcNumber(arg)}{angleUnit === 'DEG' ? '°' : ''}</span>
-                    </div>
-                    <div className="font-bold text-[12.5px] border-t border-[#142013]/20 pt-1">
-                      {err ? 'Math ERROR (chia 0)' : `= ${formatCalcNumber(re)} ${im >= 0 ? '+' : '-'} ${formatCalcNumber(Math.abs(im))}i`}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Mode 3: Base-N (+ bitwise AND/OR/XOR) */}
-              {mode === 'BASE' && (
-                <div className="space-y-1 font-mono text-[10.5px]">
-                  <div className="flex items-center justify-between gap-1">
-                    {(['DEC', 'HEX', 'BIN', 'OCT'] as BaseMode[]).map((bm) => (
-                      <button
-                        key={bm}
-                        type="button"
-                        onClick={() => {
-                          if (baseVal !== null) setBaseInput(formatBase(baseVal, bm));
-                          setBaseMode(bm);
-                        }}
-                        className={`flex-1 rounded text-[9.5px] font-bold py-0.5 cursor-pointer ${
-                          baseMode === bm ? 'bg-[#142013] text-[#DFE8D9]' : 'border border-[#142013]/30'
-                        }`}
-                      >
-                        {bm}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="text"
-                      value={baseInput}
-                      onChange={(e) => setBaseInput(e.target.value.toUpperCase())}
-                      placeholder="A"
-                      className="flex-1 bg-[#142013]/10 rounded px-1.5 py-0.5 text-[12px] font-bold outline-none tabular-nums min-w-0"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setBaseOp((o) => (o === 'NONE' ? 'AND' : o === 'AND' ? 'OR' : o === 'OR' ? 'XOR' : 'NONE'))}
-                      className="px-1.5 py-0.5 rounded bg-[#142013] text-[#DFE8D9] text-[9.5px] font-bold cursor-pointer shrink-0"
-                    >
-                      {baseOp === 'NONE' ? 'Đổi hệ' : baseOp}
-                    </button>
-                    {baseOp !== 'NONE' && (
-                      <input
-                        type="text"
-                        value={baseInput2}
-                        onChange={(e) => setBaseInput2(e.target.value.toUpperCase())}
-                        placeholder="B"
-                        className="w-16 bg-[#142013]/10 rounded px-1.5 py-0.5 text-[12px] font-bold outline-none tabular-nums"
-                      />
-                    )}
-                  </div>
-                  {baseComputed === null ? (
-                    <div className="text-[#7F1D1D] font-bold">Không hợp lệ với hệ {baseMode}</div>
-                  ) : (
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] font-semibold leading-snug tabular-nums">
-                      <div>D: {formatBase(baseComputed, 'DEC')}</div>
-                      <div>H: {formatBase(baseComputed, 'HEX')}</div>
-                      <div className="col-span-2 break-all">B: {formatBase(baseComputed, 'BIN')}</div>
-                      <div>O: {formatBase(baseComputed, 'OCT')}</div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Mode 4: Matrix 2x2 */}
-              {mode === 'MATRIX' && (() => {
-                const a = Number(mat.a) || 0, b = Number(mat.b) || 0, c = Number(mat.c) || 0, d = Number(mat.d) || 0;
-                const det = cleanNumber(a * d - b * c);
-                return (
-                  <div className="space-y-1.5 font-mono text-[10.5px]">
-                    <div className="flex items-start gap-3">
-                      <div className="grid grid-cols-2 gap-1 w-32 shrink-0">
-                        {(['a', 'b', 'c', 'd'] as const).map((k) => (
-                          <input key={k} type="number" step="any" value={mat[k]} onChange={(e) => setMat((p) => ({ ...p, [k]: e.target.value }))} className="bg-[#142013]/10 rounded px-1.5 py-1 outline-none tabular-nums text-center font-bold" />
-                        ))}
-                      </div>
-                      <div className="text-[10px] space-y-0.5">
-                        <div><b>Det(A):</b> {formatCalcNumber(det)}</div>
-                        <div><b>Tr(A):</b> {formatCalcNumber(a + d)}</div>
-                        <div><b>Aᵀ:</b> [{a},{c}; {b},{d}]</div>
-                      </div>
-                    </div>
-                    {Math.abs(det) > 1e-12 && (
-                      <div className="text-[10px] border-t border-[#142013]/20 pt-1">
-                        <b>A⁻¹:</b> [{formatCalcNumber(d / det)}, {formatCalcNumber(-b / det)}; {formatCalcNumber(-c / det)}, {formatCalcNumber(a / det)}]
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
-              {/* Mode 5: Vector 3D (+ cross product & angle) */}
-              {mode === 'VECTOR' && (() => {
-                const ax = Number(vec.ax) || 0, ay = Number(vec.ay) || 0, az = Number(vec.az) || 0;
-                const bx = Number(vec.bx) || 0, by = Number(vec.by) || 0, bz = Number(vec.bz) || 0;
-                const dot = cleanNumber(ax * bx + ay * by + az * bz);
-                const magA = cleanNumber(Math.hypot(ax, ay, az));
-                const magB = cleanNumber(Math.hypot(bx, by, bz));
-                const cx = cleanNumber(ay * bz - az * by);
-                const cy = cleanNumber(az * bx - ax * bz);
-                const cz = cleanNumber(ax * by - ay * bx);
-                const cosT = magA > 0 && magB > 0 ? Math.max(-1, Math.min(1, dot / (magA * magB))) : 0;
-                const ang = angleUnit === 'DEG' ? (Math.acos(cosT) * 180) / Math.PI : Math.acos(cosT);
-                return (
-                  <div className="space-y-1 font-mono text-[10.5px]">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold">u:</span>
-                      {(['ax', 'ay', 'az'] as const).map((k) => (
-                        <input key={k} type="number" step="any" value={vec[k]} onChange={(e) => setVec((p) => ({ ...p, [k]: e.target.value }))} className="w-16 bg-[#142013]/10 rounded px-1.5 py-0.5 outline-none tabular-nums font-bold" />
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold">v:</span>
-                      {(['bx', 'by', 'bz'] as const).map((k) => (
-                        <input key={k} type="number" step="any" value={vec[k]} onChange={(e) => setVec((p) => ({ ...p, [k]: e.target.value }))} className="w-16 bg-[#142013]/10 rounded px-1.5 py-0.5 outline-none tabular-nums font-bold" />
-                      ))}
-                    </div>
-                    <div className="border-t border-[#142013]/20 pt-1 tabular-nums text-[9.5px] space-y-0.5">
-                      <div><b>u·v</b>={formatCalcNumber(dot)} · <b>|u|</b>={formatCalcNumber(magA)} · <b>|v|</b>={formatCalcNumber(magB)}</div>
-                      <div><b>[u,v]</b>=({cx}; {cy}; {cz}) · <b>∠(u,v)</b>={formatCalcNumber(ang)}{angleUnit === 'DEG' ? '°' : ''}</div>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Mode 6: Statistics */}
-              {mode === 'STATS' && (
-                <div className="space-y-1 font-mono text-[10.5px]">
-                  <input
-                    type="text"
-                    value={statsInput}
-                    onChange={(e) => setStatsInput(e.target.value)}
-                    placeholder="VD: 7, 8, 9, 10"
-                    className="w-full bg-[#142013]/10 rounded px-2 py-1 text-[11px] font-bold outline-none tabular-nums"
-                  />
-                  {statsOut ? (
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 font-semibold tabular-nums leading-snug text-[10px]">
-                      <div>n = {statsOut.n}</div>
-                      <div>∑x = {formatCalcNumber(statsOut.sum)}</div>
-                      <div>x̄ = {formatCalcNumber(statsOut.mean)}</div>
-                      <div>Med = {formatCalcNumber(statsOut.median)}</div>
-                      <div>σ = {formatCalcNumber(statsOut.sd)}</div>
-                      <div>s = {formatCalcNumber(statsOut.sampleSd)}</div>
-                      <div>min = {statsOut.min}</div>
-                      <div>max = {statsOut.max}</div>
-                    </div>
-                  ) : (
-                    <div>Nhập các số cách nhau bởi dấu phẩy</div>
-                  )}
-                </div>
-              )}
-
-              {/* Mode 7: Distribution */}
-              {mode === 'DIST' && (
-                <div className="space-y-1.5 font-mono text-[11px]">
-                  <div className="font-bold">Phân phối chuẩn N(0, 1)</div>
-                  <label className="flex items-center gap-2">
-                    <span>z =</span>
-                    <input type="number" step="0.01" value={zScore} onChange={(e) => setZScore(e.target.value)} className="w-24 bg-[#142013]/10 rounded px-2 py-1 font-bold outline-none tabular-nums" />
-                  </label>
-                  <div className="font-bold text-[11.5px] border-t border-[#142013]/20 pt-1 tabular-nums space-y-0.5">
-                    <div>P(Z ≤ {zScore || 0}) = {normalCDF(Number(zScore) || 0).toFixed(5)}</div>
-                    <div className="text-[10px] font-normal">φ({zScore || 0}) = {normalPDF(Number(zScore) || 0).toFixed(5)}</div>
-                  </div>
-                </div>
-              )}
-
-              {/* Mode 8: Table f(x) */}
-              {mode === 'TABLE' && (
-                <div className="space-y-1.5 font-mono text-[10.5px]">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-bold">f(x)=</span>
-                    <input type="text" value={tblExpr} onChange={(e) => setTblExpr(e.target.value)} className="flex-1 bg-[#142013]/10 rounded px-1.5 py-0.5 outline-none font-bold" />
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <label className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5">S<input type="number" step="any" value={tblStart} onChange={(e) => setTblStart(e.target.value)} className="w-full bg-transparent outline-none tabular-nums font-bold" /></label>
-                    <label className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5">E<input type="number" step="any" value={tblEnd} onChange={(e) => setTblEnd(e.target.value)} className="w-full bg-transparent outline-none tabular-nums font-bold" /></label>
-                    <label className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5">Δ<input type="number" step="any" value={tblStep} onChange={(e) => setTblStep(e.target.value)} className="w-full bg-transparent outline-none tabular-nums font-bold" /></label>
-                  </div>
-                  <div className="border-t border-[#142013]/20 pt-1 max-h-[112px] overflow-y-auto grid grid-cols-2 gap-x-3 gap-y-0.5 tabular-nums leading-snug">
-                    {tableResult?.ok
-                      ? tableResult.rows.map((r, i) => (
-                          <div key={i} className="flex justify-between">
-                            <span>x={r.x}</span>
-                            <span className="font-bold">{r.fx}</span>
-                          </div>
-                        ))
-                      : <div className="col-span-2 text-[#7F1D1D]">{tableResult?.error}</div>}
-                  </div>
-                </div>
-              )}
-
-              {/* Mode 9: Equation / Func */}
-              {mode === 'EQN' && (
-                <div className="font-mono text-[10.5px] space-y-1.5">
-                  {eqnSub === 'MENU' && (
-                    <div className="grid grid-cols-2 gap-1.5 pt-1">
-                      <button type="button" onClick={() => setEqnSub('SYS2')} className="p-2 rounded border border-[#142013]/40 hover:bg-[#142013] hover:text-[#DFE8D9] text-left font-bold cursor-pointer">1: Hệ PT 2 ẩn</button>
-                      <button type="button" onClick={() => setEqnSub('SYS3')} className="p-2 rounded border border-[#142013]/40 hover:bg-[#142013] hover:text-[#DFE8D9] text-left font-bold cursor-pointer">2: Hệ PT 3 ẩn</button>
-                      <button type="button" onClick={() => setEqnSub('POLY2')} className="p-2 rounded border border-[#142013]/40 hover:bg-[#142013] hover:text-[#DFE8D9] text-left font-bold cursor-pointer">3: PT bậc 2</button>
-                      <button type="button" onClick={() => setEqnSub('POLY3')} className="p-2 rounded border border-[#142013]/40 hover:bg-[#142013] hover:text-[#DFE8D9] text-left font-bold cursor-pointer">4: PT bậc 3</button>
-                    </div>
-                  )}
-
-                  {eqnSub === 'POLY2' && (
-                    <>
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold">ax² + bx + c = 0</span>
-                        <button type="button" onClick={() => setEqnSub('MENU')} className="underline cursor-pointer">Đổi</button>
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {(['a', 'b', 'c'] as const).map((k) => (
-                          <label key={k} className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5">
-                            <b>{k}:</b>
-                            <input type="number" step="any" value={poly2[k]} onChange={(e) => setPoly2((p) => ({ ...p, [k]: e.target.value }))} className="w-full bg-transparent outline-none font-bold tabular-nums" />
-                          </label>
-                        ))}
-                      </div>
-                      {poly2Sol && (
-                        <div className="font-bold text-[11.5px] border-t border-[#142013]/20 pt-1">
-                          {poly2Sol.roots && poly2Sol.roots.length === 2
-                            ? `x₁ = ${formatCalcNumber(poly2Sol.roots[0])};  x₂ = ${formatCalcNumber(poly2Sol.roots[1])}`
-                            : poly2Sol.roots && poly2Sol.roots.length === 1
-                              ? `x = ${formatCalcNumber(poly2Sol.roots[0])}`
-                              : poly2Sol.summary}
-                          {poly2Sol.vertex && <div className="text-[10px] font-normal opacity-80 pt-0.5">Δ = {formatCalcNumber(poly2Sol.delta ?? 0)} · I({formatCalcNumber(poly2Sol.vertex.x)}; {formatCalcNumber(poly2Sol.vertex.y)})</div>}
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  {eqnSub === 'POLY3' && (
-                    <>
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold">ax³ + bx² + cx + d = 0</span>
-                        <button type="button" onClick={() => setEqnSub('MENU')} className="underline cursor-pointer">Đổi</button>
-                      </div>
-                      <div className="grid grid-cols-4 gap-1">
-                        {(['a', 'b', 'c', 'd'] as const).map((k) => (
-                          <label key={k} className="flex items-center gap-0.5 bg-[#142013]/10 rounded px-1 py-0.5">
-                            <b>{k}</b>
-                            <input type="number" step="any" value={poly3[k]} onChange={(e) => setPoly3((p) => ({ ...p, [k]: e.target.value }))} className="w-full bg-transparent outline-none font-bold tabular-nums" />
-                          </label>
-                        ))}
-                      </div>
-                      {poly3Sol && (
-                        <div className="font-bold text-[11px] border-t border-[#142013]/20 pt-1">
-                          {poly3Sol.roots.map((r, i) => `x${i + 1}=${formatCalcNumber(r)}`).join('; ')}
-                          {poly3Sol.complexNote && <span className="block text-[10px] font-normal opacity-75">{poly3Sol.complexNote}</span>}
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  {eqnSub === 'SYS2' && (
-                    <>
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold">Hệ 2 ẩn (aᵢx + bᵢy = cᵢ)</span>
-                        <button type="button" onClick={() => setEqnSub('MENU')} className="underline cursor-pointer">Đổi</button>
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {(['a1', 'b1', 'c1'] as const).map((k) => (
-                          <input key={k} type="number" step="any" value={sys2[k]} onChange={(e) => setSys2((p) => ({ ...p, [k]: e.target.value }))} className="bg-[#142013]/10 rounded px-1.5 py-0.5 font-bold outline-none tabular-nums" />
-                        ))}
-                        {(['a2', 'b2', 'c2'] as const).map((k) => (
-                          <input key={k} type="number" step="any" value={sys2[k]} onChange={(e) => setSys2((p) => ({ ...p, [k]: e.target.value }))} className="bg-[#142013]/10 rounded px-1.5 py-0.5 font-bold outline-none tabular-nums" />
-                        ))}
-                      </div>
-                      {sys2Sol && (
-                        <div className="font-bold text-[12px] border-t border-[#142013]/20 pt-1">
-                          {sys2Sol.kind === 'unique' ? `x = ${formatCalcNumber(sys2Sol.x ?? 0)} ;  y = ${formatCalcNumber(sys2Sol.y ?? 0)}` : sys2Sol.summary}
-                        </div>
-                      )}
-                    </>
-                  )}
-
-                  {eqnSub === 'SYS3' && (
-                    <>
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold">Hệ 3 ẩn (x, y, z = c)</span>
-                        <button type="button" onClick={() => setEqnSub('MENU')} className="underline cursor-pointer">Đổi</button>
-                      </div>
-                      <div className="space-y-1">
-                        {sys3.map((row, rIdx) => (
-                          <div key={rIdx} className="grid grid-cols-4 gap-1">
-                            {row.map((val, cIdx) => (
-                              <input
-                                key={cIdx}
-                                type="number"
-                                step="any"
-                                value={val}
-                                onChange={(e) => {
-                                  const next = sys3.map((r) => [...r]);
-                                  next[rIdx][cIdx] = e.target.value;
-                                  setSys3(next);
-                                }}
-                                className="bg-[#142013]/10 rounded px-1 py-0.5 font-bold outline-none tabular-nums text-[10px]"
-                              />
-                            ))}
-                          </div>
-                        ))}
-                      </div>
-                      {sys3Sol && (
-                        <div className="font-bold text-[11px] border-t border-[#142013]/20 pt-1">
-                          {sys3Sol.kind === 'unique'
-                            ? `x=${formatCalcNumber(sys3Sol.x ?? 0)}; y=${formatCalcNumber(sys3Sol.y ?? 0)}; z=${formatCalcNumber(sys3Sol.z ?? 0)}`
-                            : sys3Sol.summary}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* Mode A: Inequality */}
-              {mode === 'INEQ' && (
-                <div className="space-y-1.5 font-mono text-[11px]">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold">BPT bậc 2: ax²+bx+c</span>
-                    <select
-                      value={ineq.op}
-                      onChange={(e) => setIneq((p) => ({ ...p, op: e.target.value as InequalityOp }))}
-                      className="bg-[#142013] text-[#DFE8D9] rounded px-1.5 py-0.5 font-bold outline-none cursor-pointer"
-                    >
-                      <option value=">">&gt; 0</option>
-                      <option value="<">&lt; 0</option>
-                      <option value=">=">≥ 0</option>
-                      <option value="<=">≤ 0</option>
-                    </select>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['a', 'b', 'c'] as const).map((k) => (
-                      <label key={k} className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5">
-                        <b>{k}:</b>
-                        <input type="number" step="any" value={ineq[k]} onChange={(e) => setIneq((p) => ({ ...p, [k]: e.target.value }))} className="w-full bg-transparent outline-none font-bold tabular-nums" />
-                      </label>
-                    ))}
-                  </div>
-                  <div className="font-bold border-t border-[#142013]/20 pt-1 text-[11.5px]">
-                    {solveQuadraticInequality(Number(ineq.a), Number(ineq.b), Number(ineq.c), ineq.op)}
-                  </div>
-                </div>
-              )}
-
-              {/* Mode B: Verify */}
-              {mode === 'VERIFY' && (
-                <div className="space-y-1.5 font-mono text-[11px]">
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-bold">Kiểm tra Đúng / Sai</span>
-                    <div className="flex gap-1">
-                      {['=', '≠', '<', '>', '≤', '≥'].map((sym) => (
-                        <button key={sym} type="button" onClick={() => setVerifyExpr((s) => s + sym)} className="px-1.5 py-0.5 bg-[#142013]/15 hover:bg-[#142013] hover:text-[#DFE8D9] rounded cursor-pointer font-bold">
-                          {sym}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <input type="text" value={verifyExpr} onChange={(e) => setVerifyExpr(e.target.value)} className="w-full bg-[#142013]/10 rounded px-2 py-1 font-bold outline-none" />
-                  <div className="font-bold text-[13.5px] border-t border-[#142013]/20 pt-1">
-                    {verifyOut ?? 'Bấm = để kiểm tra'}
-                  </div>
-                </div>
-              )}
-
-              {/* Mode C: Ratio */}
-              {mode === 'RATIO' && (() => {
-                const a = Number(ratio.a), b = Number(ratio.b), d = Number(ratio.d);
-                const xVal = b !== 0 ? cleanNumber((a * d) / b) : NaN;
-                return (
-                  <div className="space-y-1.5 font-mono text-[11px]">
-                    <div className="font-bold">Tỉ lệ thức: A : B = X : D</div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {(['a', 'b', 'd'] as const).map((k) => (
-                        <label key={k} className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5">
-                          <b>{k.toUpperCase()}:</b>
-                          <input type="number" step="any" value={ratio[k]} onChange={(e) => setRatio((p) => ({ ...p, [k]: e.target.value }))} className="w-full bg-transparent outline-none font-bold tabular-nums" />
-                        </label>
-                      ))}
-                    </div>
-                    <div className="font-bold text-[14px] border-t border-[#142013]/20 pt-1">
-                      X = {Number.isFinite(xVal) ? formatCalcNumber(xVal) : 'Math ERROR'}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {/* Integral & Derivative mini modes */}
-              {(mode === 'INT' || mode === 'DERIV') && (
-                <div className="space-y-1.5 font-mono text-[11px]">
-                  <div className="font-bold">{mode === 'INT' ? 'Tích phân ∫[a→b] f(x)dx' : 'Đạo hàm d/dx tại x₀'}</div>
-                  <div className="flex items-center gap-1.5">
-                    <span>f(x)=</span>
-                    <input type="text" value={calcExpr} onChange={(e) => setCalcExpr(e.target.value)} className="flex-1 bg-[#142013]/10 rounded px-1.5 py-0.5 font-bold outline-none" />
-                  </div>
-                  {mode === 'INT' ? (
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <label className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5">a=<input type="number" step="any" value={calcA} onChange={(e) => setCalcA(e.target.value)} className="w-full bg-transparent outline-none font-bold tabular-nums" /></label>
-                      <label className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5">b=<input type="number" step="any" value={calcB} onChange={(e) => setCalcB(e.target.value)} className="w-full bg-transparent outline-none font-bold tabular-nums" /></label>
-                    </div>
-                  ) : (
-                    <label className="flex items-center gap-1 bg-[#142013]/10 rounded px-1.5 py-0.5 w-32">x₀=<input type="number" step="any" value={calcX0} onChange={(e) => setCalcX0(e.target.value)} className="w-full bg-transparent outline-none font-bold tabular-nums" /></label>
-                  )}
-                  <div className="font-bold text-[13px] border-t border-[#142013]/20 pt-1">
-                    = {calcOut ?? 'Bấm = để tính'}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Control Row: SHIFT / ALPHA — Metallic Diamond D-Pad — MENU/SETUP / ON */}
-        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 mb-1 px-0.5">
-          <div className="flex items-center justify-around">
-            <div className="flex flex-col items-center gap-0.5">
-              <span className="text-[8.5px] font-bold tracking-wider text-[#FACC15]">SHIFT</span>
-              <button
-                type="button"
-                onClick={() => { setShift((s) => !s); setAlpha(false); setStoPending(false); }}
-                aria-label="SHIFT"
-                aria-pressed={shift}
-                className={`w-8 h-[21px] rounded-full border transition-transform active:scale-95 cursor-pointer shadow-[0_2px_3px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.8)] ${
-                  shift
-                    ? 'bg-gradient-to-b from-[#FDE047] to-[#CA8A04] border-[#FACC15] ring-2 ring-[#FACC15]/40'
-                    : 'bg-gradient-to-b from-[#E5E7EB] to-[#9CA3AF] border-[#6B7280]'
-                }`}
-              />
-            </div>
-            <div className="flex flex-col items-center gap-0.5">
-              <span className="text-[8.5px] font-bold tracking-wider text-[#FB7185]">ALPHA</span>
-              <button
-                type="button"
-                onClick={() => { setAlpha((a) => !a); setShift(false); setStoPending(false); }}
-                aria-label="ALPHA"
-                aria-pressed={alpha}
-                className={`w-8 h-[21px] rounded-full border transition-transform active:scale-95 cursor-pointer shadow-[0_2px_3px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.8)] ${
-                  alpha
-                    ? 'bg-gradient-to-b from-[#FDA4AF] to-[#E11D48] border-[#FB7185] ring-2 ring-[#FB7185]/40'
-                    : 'bg-gradient-to-b from-[#E5E7EB] to-[#9CA3AF] border-[#6B7280]'
-                }`}
-              />
-            </div>
-          </div>
-
-          <div className="relative w-[86px] h-[50px] flex items-center justify-center">
-            <div className="w-[82px] h-[48px] rounded-[24px] bg-gradient-to-b from-[#4B5563] via-[#1F2937] to-[#111827] border border-[#9CA3AF]/50 shadow-[0_3px_6px_rgba(0,0,0,0.65),inset_0_1px_2px_rgba(255,255,255,0.3)] relative">
-              <button type="button" onClick={() => handleDpad('up')} aria-label="Lên" className="absolute top-[1px] left-1/2 -translate-x-1/2 w-9 h-4 flex items-center justify-center text-[9.5px] text-[#E5E7EB] hover:text-amber-300 cursor-pointer">▲</button>
-              <button type="button" onClick={() => handleDpad('down')} aria-label="Xuống" className="absolute bottom-[1px] left-1/2 -translate-x-1/2 w-9 h-4 flex items-center justify-center text-[9.5px] text-[#E5E7EB] hover:text-amber-300 cursor-pointer">▼</button>
-              <button type="button" onClick={() => handleDpad('left')} aria-label="Trái" className="absolute left-[4px] top-1/2 -translate-y-1/2 w-5 h-7 flex items-center justify-center text-[9.5px] text-[#E5E7EB] hover:text-amber-300 cursor-pointer">◀</button>
-              <button type="button" onClick={() => handleDpad('right')} aria-label="Phải" className="absolute right-[4px] top-1/2 -translate-y-1/2 w-5 h-7 flex items-center justify-center text-[9.5px] text-[#E5E7EB] hover:text-amber-300 cursor-pointer">▶</button>
-              <div className="pointer-events-none absolute inset-0 m-auto w-5 h-4 rounded-full bg-gradient-to-b from-[#9CA3AF] to-[#374151] opacity-75" />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-around">
-            <div className="flex flex-col items-center gap-0.5">
-              <span className="text-[7.5px] font-bold tracking-tight text-[#CBD5E1] whitespace-nowrap">
-                MENU <span className="text-[#FACC15]">SETUP</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (shift) {
-                    setAngleUnit((u) => {
-                      const next = u === 'DEG' ? 'RAD' : 'DEG';
-                      flashNote(`Góc: ${next}`);
-                      return next;
-                    });
-                    clearModifiers();
-                    return;
                   }
-                  setMode((m) => (m === 'MENU' ? 'COMP' : 'MENU'));
+                  ariaLabel="MENU / SETUP"
+                  onClick={() => {
+                    if (mode === 'OFF') return;
+                    if (shift) {
+                      clearModifiers();
+                      setListScroll(angleUnit === 'DEG' ? 0 : angleUnit === 'RAD' ? 1 : 2);
+                      setMode('SETUP');
+                      return;
+                    }
+                    setMode((m) => (m === 'MENU' ? prevAppMode : 'MENU'));
+                  }}
+                />
+                <SilverPillButton
+                  legend={<span className="text-[#f1f5f9]">ON</span>}
+                  ariaLabel="ON"
+                  onClick={() => {
+                    enterAppMode('CALC');
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* ================= THIN SILVER HORIZONTAL DIVIDER LINE ================= */}
+          <div
+            className="h-[1.5px] w-full shrink-0"
+            style={{
+              background: 'linear-gradient(90deg, #4b5563 0%, #d1d5db 15%, #f8fafc 50%, #d1d5db 85%, #4b5563 100%)',
+            }}
+          />
+
+          {/* ================= LOWER ZONE: Matte Black 3D Micro-Hexagon Weave Keypad (#16181b) ================= */}
+          <div
+            className="flex-1 px-[14px] pt-[10px] pb-[12px] flex flex-col justify-between select-none"
+            style={{
+              backgroundColor: '#16181b',
+              backgroundImage: `
+                radial-gradient(circle at 25% 25%, rgba(255,255,255,0.035) 1px, transparent 1.2px),
+                radial-gradient(circle at 75% 75%, rgba(255,255,255,0.035) 1px, transparent 1.2px),
+                linear-gradient(120deg, rgba(255,255,255,0.015) 25%, transparent 25%),
+                linear-gradient(240deg, rgba(0,0,0,0.22) 25%, transparent 25%)
+              `,
+              backgroundSize: '8px 8px, 8px 8px, 8px 8px, 8px 8px',
+            }}
+          >
+            {/* 4 Upper Rows — 22 Scientific Matte-Black Keys */}
+            <div className="space-y-[8px]">
+              {/* Row 1: OPTN | CALC | [D-pad space] | ∫dx | x */}
+              <div className="grid grid-cols-6 gap-[5px] items-end">
+                <SciKey
+                  label="OPTN"
+                  shiftLabel="QR"
+                  shiftActive={shift}
+                  onClick={() => {
+                    if (mode === 'OFF') return;
+                    if (shift) { clearModifiers(); flashNote('QR: onthi10'); return; }
+                    setListScroll(0);
+                    setMode('OPTN');
+                  }}
+                />
+                <SciKey
+                  label="CALC"
+                  shiftLabel="SOLVE"
+                  alphaLabel="="
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  onClick={() => {
+                    if (mode === 'OFF') return;
+                    if (alpha) { insertText('=', false); return; }
+                    if (shift) {
+                      clearModifiers();
+                      const raw = astToExpression(ast).trim();
+                      if (!raw) return;
+                      const solved = solveEquationNumerical(raw, vars.x || 1, angleUnit);
+                      if (solved.ok && solved.value !== undefined) {
+                        setResultText(`x=${formatCalcNumber(solved.value)}`);
+                        setVars((v) => ({ ...v, x: solved.value! }));
+                        setJustEvaluated(true);
+                      } else {
+                        setErrorText("Can't Solve");
+                      }
+                      return;
+                    }
+                    handleEvaluate();
+                  }}
+                />
+                <div className="col-span-2" aria-hidden="true" />
+                <SciKey
+                  label={<KeyIntegral />}
+                  shiftLabel="d/dx"
+                  alphaLabel=":"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  onClick={() => {
+                    if (mode === 'OFF') return;
+                    if (alpha) { insertText(':', false); return; }
+                    if (shift) { enterAppMode('DERIV'); return; }
+                    insertAstContainer('integral', true);
+                  }}
+                />
+                <SciKey
+                  label={<span className="font-serif italic text-[14px] leading-none">x</span>}
+                  shiftLabel="∑("
+                  shiftActive={shift}
+                  onClick={() => insertText(shift ? 'sum(' : 'x', true)}
+                />
+              </div>
+
+              {/* Row 2: □/□ | √□ | x² | x^□ | log_□□ | ln */}
+              <div className="grid grid-cols-6 gap-[5px] items-end">
+                <SciKey
+                  label={<KeyFraction />}
+                  shiftLabel="a b/c"
+                  shiftActive={shift}
+                  onClick={() => {
+                    if (shift) { clearModifiers(); handleToggleSD(); return; }
+                    insertAstFraction();
+                  }}
+                />
+                <SciKey
+                  label={<KeySqrt />}
+                  shiftLabel={<LegendCubeRootBox />}
+                  shiftActive={shift}
+                  onClick={() => insertAstContainer(shift ? 'cbrt' : 'sqrt', true)}
+                />
+                <SciKey
+                  label={
+                    <span className="font-serif text-[12px] leading-none">
+                      <span className="italic">x</span>
+                      <sup className="text-[8px]">2</sup>
+                    </span>
+                  }
+                  shiftLabel="x³"
+                  shiftActive={shift}
+                  onClick={() => {
+                    if (mode === 'BASE') { setBaseMode('DEC'); setBaseResult(null); return; }
+                    insertAstPrefilledPower(shift ? '3' : '2');
+                  }}
+                />
+                <SciKey
+                  label={<KeyPowerBox />}
+                  shiftLabel={<LegendNthRootBox />}
+                  shiftActive={shift}
+                  onClick={() => {
+                    if (mode === 'BASE') { setBaseMode('HEX'); setBaseResult(null); return; }
+                    if (shift) insertAstContainer('nthRoot', true);
+                    else insertAstContainer('power', false);
+                  }}
+                />
+                <SciKey
+                  label={<KeyLogBase />}
+                  shiftLabel={<LegendPower10Box />}
+                  shiftActive={shift}
+                  onClick={() => {
+                    if (mode === 'BASE') { setBaseMode('BIN'); setBaseResult(null); return; }
+                    if (shift) insertAstBasePower('10');
+                    else insertAstContainer('log', true);
+                  }}
+                />
+                <SciKey
+                  label="ln"
+                  shiftLabel={<LegendPowerEBox />}
+                  shiftActive={shift}
+                  onClick={() => {
+                    if (mode === 'BASE') { setBaseMode('OCT'); setBaseResult(null); return; }
+                    if (shift) insertAstBasePower('e');
+                    else insertText('ln(', true);
+                  }}
+                />
+              </div>
+
+              {/* Row 3: (-) | ° ' " | x⁻¹ | sin | cos | tan */}
+              <div className="grid grid-cols-6 gap-[5px] items-end">
+                <SciKey
+                  label="(−)"
+                  shiftLabel={<LegendAngle />}
+                  shiftPurple
+                  alphaLabel="A"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  stoHighlight={stoPending}
+                  onClick={() =>
+                    handleVarKey('A', () => insertText(shift ? '∠' : '-', !shift))
+                  }
+                />
+                <SciKey
+                  label={`° ' "`}
+                  shiftLabel="FACT"
+                  alphaLabel="B"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  stoHighlight={stoPending}
+                  onClick={handleDMSOrFact}
+                />
+                <SciKey
+                  label={
+                    <span className="font-serif text-[11.5px] leading-none">
+                      <span className="italic">x</span>
+                      <sup className="text-[7.5px]">−1</sup>
+                    </span>
+                  }
+                  shiftLabel="x!"
+                  alphaLabel="C"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  stoHighlight={stoPending}
+                  onClick={() =>
+                    handleVarKey('C', () =>
+                      shift ? insertText('!', false) : insertAstPrefilledPower('-1')
+                    )
+                  }
+                />
+                <SciKey
+                  label="sin"
+                  shiftLabel="sin⁻¹"
+                  alphaLabel="D"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  stoHighlight={stoPending}
+                  onClick={() =>
+                    handleVarKey('D', () => insertText(shift ? 'asin(' : 'sin(', true))
+                  }
+                />
+                <SciKey
+                  label="cos"
+                  shiftLabel="cos⁻¹"
+                  alphaLabel="E"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  stoHighlight={stoPending}
+                  onClick={() =>
+                    handleVarKey('E', () => insertText(shift ? 'acos(' : 'cos(', true))
+                  }
+                />
+                <SciKey
+                  label="tan"
+                  shiftLabel="tan⁻¹"
+                  alphaLabel="F"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  stoHighlight={stoPending}
+                  onClick={() =>
+                    handleVarKey('F', () => insertText(shift ? 'atan(' : 'tan(', true))
+                  }
+                />
+              </div>
+
+              {/* Row 4: STO | ENG | ( | ) | S⇔D | M+ */}
+              <div className="grid grid-cols-6 gap-[5px] items-end">
+                <SciKey
+                  label="STO"
+                  shiftLabel="RECALL"
+                  shiftActive={shift}
+                  onClick={() => {
+                    if (mode === 'OFF') return;
+                    if (shift) {
+                      clearModifiers();
+                      setRclActive(true);
+                      setListScroll(0);
+                      setMode('RCL');
+                      return;
+                    }
+                    setStoPending((p) => !p);
+                    setShift(false);
+                    setAlpha(false);
+                  }}
+                />
+                <SciKey
+                  label="ENG"
+                  shiftLabel="←"
+                  alphaLabel="i"
+                  alphaPurple
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  onClick={() => {
+                    if (mode === 'OFF') return;
+                    if (mode === 'COMPLEX' || alpha) {
+                      clearModifiers();
+                      insertText('i', true);
+                      return;
+                    }
+                    if (mode === 'CALC' && resultText !== null && !errorText) {
+                      if (displayFmt === 'ENG') {
+                        setDisplayFmt('DEC');
+                        setResultText(formatCalcNumber(lastValue));
+                      } else {
+                        setDisplayFmt('ENG');
+                        setResultText(formatENG(lastValue));
+                      }
+                    }
+                  }}
+                />
+                <SciKey
+                  label="("
+                  shiftLabel="Abs"
+                  shiftActive={shift}
+                  onClick={() =>
+                    shift ? insertAstContainer('abs', true) : insertText('(', true)
+                  }
+                />
+                <SciKey
+                  label=")"
+                  shiftLabel=","
+                  alphaLabel="x"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  stoHighlight={stoPending}
+                  onClick={() => handleVarKey('x', () => insertText(shift ? ',' : ')', false))}
+                />
+                <SciKey
+                  label="S⇔D"
+                  shiftLabel="a b/c⇔d/c"
+                  alphaLabel="y"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  stoHighlight={stoPending}
+                  onClick={handleToggleSD}
+                />
+                <SciKey
+                  label="M+"
+                  shiftLabel="M−"
+                  alphaLabel="M"
+                  shiftActive={shift}
+                  alphaActive={alpha}
+                  stoHighlight={stoPending}
+                  onClick={() => {
+                    if (mode === 'OFF') return;
+                    if (stoPending) { storeIntoVar('M'); return; }
+                    if (alpha) { insertText('M', true); return; }
+                    const rawExpr = astToExpression(ast).trim();
+                    const val =
+                      rawExpr && !justEvaluated && mode === 'CALC'
+                        ? evaluateExpression(rawExpr, { angleUnit, ans, preAns, memory, vars })
+                        : { ok: true, value: lastValue };
+                    if (val.ok && val.value !== undefined) {
+                      setVars((prev) => ({
+                        ...prev,
+                        M: cleanNumber(shift ? prev.M - val.value! : prev.M + val.value!),
+                      }));
+                    }
+                    clearModifiers();
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* 4 Lower Rows — 20 Sleeker Numeric & Operator Keys (5 cols × 4 rows) */}
+            <div className="grid grid-cols-5 gap-x-[6px] gap-y-[9px] pt-[12px]">
+              {/* Row 5 */}
+              <NumKey
+                label="7"
+                shiftLabel="CONST"
+                shiftActive={shift}
+                onClick={() => {
+                  if (shift) { clearModifiers(); setListScroll(0); setMode('CONST'); }
+                  else insertText('7', true);
                 }}
-                aria-label="Menu 12 chế độ"
-                className="w-8 h-[21px] rounded-full bg-gradient-to-b from-[#E5E7EB] to-[#9CA3AF] border border-[#6B7280] shadow-[0_2px_3px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.8)] active:scale-95 transition-transform cursor-pointer"
+              />
+              <NumKey
+                label="8"
+                shiftLabel="CONV"
+                shiftActive={shift}
+                onClick={() => {
+                  if (shift) { clearModifiers(); setListScroll(0); setMode('CONV'); }
+                  else insertText('8', true);
+                }}
+              />
+              <NumKey
+                label="9"
+                shiftLabel="RESET"
+                shiftActive={shift}
+                onClick={() => {
+                  if (shift) { clearModifiers(); setMode('RESET'); }
+                  else insertText('9', true);
+                }}
+              />
+              <NumKey
+                label="DEL"
+                shiftLabel="INS"
+                alphaLabel="UNDO"
+                shiftActive={shift}
+                alphaActive={alpha}
+                variant="blue"
+                onClick={handleDelete}
+              />
+              <NumKey
+                label="AC"
+                shiftLabel="OFF"
+                shiftActive={shift}
+                variant="blue"
+                onClick={handleClearAC}
+              />
+
+              {/* Row 6 */}
+              <NumKey label="4" reserveLabel onClick={() => insertText('4', true)} />
+              <NumKey label="5" reserveLabel onClick={() => insertText('5', true)} />
+              <NumKey label="6" reserveLabel onClick={() => insertText('6', true)} />
+              <NumKey
+                label="×"
+                shiftLabel="nPr"
+                alphaLabel="GCD"
+                shiftActive={shift}
+                alphaActive={alpha}
+                variant="op"
+                onClick={() =>
+                  alpha ? insertText('GCD(', true) : shift ? insertText('nPr(', true) : insertText('×', false)
+                }
+              />
+              <NumKey
+                label="÷"
+                shiftLabel="nCr"
+                alphaLabel="LCM"
+                shiftActive={shift}
+                alphaActive={alpha}
+                variant="op"
+                onClick={() =>
+                  alpha ? insertText('LCM(', true) : shift ? insertText('nCr(', true) : insertText('÷', false)
+                }
+              />
+
+              {/* Row 7 */}
+              <NumKey label="1" reserveLabel onClick={() => insertText('1', true)} />
+              <NumKey label="2" reserveLabel onClick={() => insertText('2', true)} />
+              <NumKey label="3" reserveLabel onClick={() => insertText('3', true)} />
+              <NumKey
+                label="+"
+                shiftLabel="Pol"
+                alphaLabel="Int"
+                shiftActive={shift}
+                alphaActive={alpha}
+                variant="op"
+                onClick={() =>
+                  alpha ? insertText('Int(', true) : shift ? insertText('Pol(', true) : insertText('+', false)
+                }
+              />
+              <NumKey
+                label="−"
+                shiftLabel="Rec"
+                alphaLabel="Intg"
+                shiftActive={shift}
+                alphaActive={alpha}
+                variant="op"
+                onClick={() =>
+                  alpha ? insertText('Intg(', true) : shift ? insertText('Rec(', true) : insertText('-', false)
+                }
+              />
+
+              {/* Row 8 */}
+              <NumKey
+                label="0"
+                shiftLabel="Rnd"
+                shiftActive={shift}
+                onClick={() => (shift ? insertText('Rnd(', true) : insertText('0', true))}
+              />
+              <NumKey
+                label="."
+                shiftLabel="Ran#"
+                alphaLabel="RanInt#"
+                shiftActive={shift}
+                alphaActive={alpha}
+                onClick={() =>
+                  alpha ? insertText('RanInt#(', true) : shift ? insertText('Ran#', true) : insertText('.', true)
+                }
+              />
+              <NumKey
+                label={
+                  <span className="text-[12px] tracking-tight font-semibold">
+                    ×10<sup className="text-[8.5px]">x</sup>
+                  </span>
+                }
+                shiftLabel="π"
+                alphaLabel="e"
+                shiftActive={shift}
+                alphaActive={alpha}
+                onClick={() =>
+                  alpha ? insertText('e', true) : shift ? insertText('π', true) : insertText('×10^', false)
+                }
+              />
+              <NumKey
+                label={<span className="text-[13px] font-semibold tracking-tight">Ans</span>}
+                shiftLabel="%"
+                alphaLabel="PreAns"
+                shiftActive={shift}
+                alphaActive={alpha}
+                onClick={() =>
+                  alpha ? insertText('PreAns', true) : shift ? insertText('%', false) : insertText('Ans', true)
+                }
+              />
+              <NumKey
+                label="="
+                shiftLabel={<LegendApprox />}
+                shiftActive={shift}
+                variant="op"
+                onClick={handleEvaluate}
               />
             </div>
-            <div className="flex flex-col items-center gap-0.5">
-              <span className="text-[8.5px] font-bold tracking-wider text-[#CBD5E1]">ON</span>
-              <button
-                type="button"
-                onClick={() => { setMode('COMP'); handleClearAC(); flashNote('ONTHI-10 · Sẵn sàng'); }}
-                aria-label="ON / Reset"
-                className="w-8 h-[21px] rounded-full bg-gradient-to-b from-[#E5E7EB] to-[#9CA3AF] border border-[#6B7280] shadow-[0_2px_3px_rgba(0,0,0,0.6),inset_0_1px_1px_rgba(255,255,255,0.8)] active:scale-95 transition-transform cursor-pointer"
-              />
-            </div>
           </div>
-        </div>
-
-        {/* Authentic 4 × 6 Dark Scientific Keypad with Dual SHIFT (yellow) + ALPHA (red) Legends */}
-        <div className="space-y-1 mb-1.5">
-          {/* Row 1: OPTN | CALC | [D-pad contour] | ∫dx | x */}
-          <div className="grid grid-cols-6 gap-1.5 items-end">
-            <SciKey
-              label="OPTN"
-              shiftLabel="EQN"
-              shiftActive={shift}
-              onClick={() => openMode(shift ? 'EQN' : 'OPTN')}
-            />
-            <SciKey
-              label="CALC"
-              shiftLabel="SOLVE"
-              alphaLabel="="
-              shiftActive={shift}
-              alphaActive={alpha}
-              onClick={handleCalcButton}
-            />
-            <div className="col-span-2" aria-hidden="true" />
-            <SciKey
-              label="∫dx"
-              shiftLabel="d/dx"
-              alphaLabel=":"
-              shiftActive={shift}
-              alphaActive={alpha}
-              onClick={() => (alpha ? insertText(':', false) : openMode(shift ? 'DERIV' : 'INT'))}
-            />
-            <SciKey
-              label="x"
-              shiftLabel="π"
-              alphaLabel="x"
-              shiftActive={shift}
-              alphaActive={alpha}
-              italic
-              onClick={() => (stoPending ? storeIntoVar('x') : insertText(shift ? 'π' : 'x', true))}
-            />
-          </div>
-
-          {/* Row 2: a/b | √ | x² | x^□ | log | ln */}
-          <div className="grid grid-cols-6 gap-1.5 items-end">
-            <SciKey
-              label="a/b"
-              shiftLabel="÷"
-              alphaLabel="mod"
-              shiftActive={shift}
-              alphaActive={alpha}
-              onClick={() => (alpha ? insertText('mod(', true) : insertText('/', false))}
-            />
-            <SciKey
-              label="√"
-              shiftLabel="∛"
-              shiftActive={shift}
-              onClick={() => insertText(shift ? 'cbrt(' : 'sqrt(', true)}
-            />
-            <SciKey
-              label="x²"
-              shiftLabel="x³"
-              shiftActive={shift}
-              onClick={() => insertText(shift ? '^3' : '^2', false)}
-            />
-            <SciKey
-              label="x^□"
-              shiftLabel="%"
-              shiftActive={shift}
-              onClick={() => insertText(shift ? '%' : '^', false)}
-            />
-            <SciKey
-              label="log"
-              shiftLabel="10ˣ"
-              alphaLabel="log₂"
-              shiftActive={shift}
-              alphaActive={alpha}
-              onClick={() => (alpha ? insertText('log(2,', true) : insertText(shift ? '10^(' : 'log(', true))}
-            />
-            <SciKey
-              label="ln"
-              shiftLabel="eˣ"
-              shiftActive={shift}
-              onClick={() => insertText(shift ? 'exp(' : 'ln(', true)}
-            />
-          </div>
-
-          {/* Row 3: (-)[A] | °'"[FACT/B] | x⁻¹[x!/C] | sin[sin⁻¹/D] | cos[cos⁻¹/E] | tan[tan⁻¹/F] */}
-          <div className="grid grid-cols-6 gap-1.5 items-end">
-            <SciKey
-              label="(-)"
-              shiftLabel="abs"
-              alphaLabel="A"
-              shiftActive={shift}
-              alphaActive={alpha}
-              stoHighlight={stoPending}
-              onClick={() => handleVarKey('A', () => insertText(shift ? 'abs(' : '-', true))}
-            />
-            <SciKey
-              label={`° ' "`}
-              shiftLabel="FACT"
-              alphaLabel="B"
-              shiftActive={shift}
-              alphaActive={alpha}
-              stoHighlight={stoPending}
-              onClick={handleDMSOrFact}
-            />
-            <SciKey
-              label="x⁻¹"
-              shiftLabel="x!"
-              alphaLabel="C"
-              shiftActive={shift}
-              alphaActive={alpha}
-              stoHighlight={stoPending}
-              onClick={() => handleVarKey('C', () => insertText(shift ? '!' : '^(-1)', false))}
-            />
-            <SciKey
-              label="sin"
-              shiftLabel="sin⁻¹"
-              alphaLabel="D"
-              shiftActive={shift}
-              alphaActive={alpha}
-              stoHighlight={stoPending}
-              onClick={() => handleVarKey('D', () => insertText(shift ? 'asin(' : 'sin(', true))}
-            />
-            <SciKey
-              label="cos"
-              shiftLabel="cos⁻¹"
-              alphaLabel="E"
-              shiftActive={shift}
-              alphaActive={alpha}
-              stoHighlight={stoPending}
-              onClick={() => handleVarKey('E', () => insertText(shift ? 'acos(' : 'cos(', true))}
-            />
-            <SciKey
-              label="tan"
-              shiftLabel="tan⁻¹"
-              alphaLabel="F"
-              shiftActive={shift}
-              alphaActive={alpha}
-              stoHighlight={stoPending}
-              onClick={() => handleVarKey('F', () => insertText(shift ? 'atan(' : 'tan(', true))}
-            />
-          </div>
-
-          {/* Row 4: STO[RCL] | ENG[i] | ([%] | )[,/x] | S⇔D[ab/c/y] | M+[M-/M] */}
-          <div className="grid grid-cols-6 gap-1.5 items-end">
-            <SciKey
-              label="STO"
-              shiftLabel="RCL"
-              shiftActive={shift}
-              onClick={handleSTO}
-            />
-            <SciKey
-              label="ENG"
-              shiftLabel="←"
-              alphaLabel="i"
-              shiftActive={shift}
-              alphaActive={alpha}
-              onClick={handleENG}
-            />
-            <SciKey
-              label="("
-              alphaLabel="%"
-              alphaActive={alpha}
-              onClick={() => insertText(alpha ? '%' : '(', !alpha)}
-            />
-            <SciKey
-              label=")"
-              shiftLabel=","
-              alphaLabel="x"
-              shiftActive={shift}
-              alphaActive={alpha}
-              stoHighlight={stoPending}
-              onClick={() => handleVarKey('x', () => insertText(shift ? ',' : ')', false))}
-            />
-            <SciKey
-              label="S⇔D"
-              shiftLabel="a b/c"
-              alphaLabel="y"
-              shiftActive={shift}
-              alphaActive={alpha}
-              stoHighlight={stoPending}
-              onClick={handleToggleSD}
-            />
-            <SciKey
-              label="M+"
-              shiftLabel="M−"
-              alphaLabel="M"
-              shiftActive={shift}
-              alphaActive={alpha}
-              stoHighlight={stoPending}
-              onClick={handleMemoryPlus}
-            />
-          </div>
-        </div>
-
-        {/* 5 × 4 Numeric & Basic Operator Keypad with real fx-580VN X secondary functions */}
-        <div className="grid grid-cols-5 gap-1.5 pt-1 border-t border-white/10">
-          <NumKey
-            label="7"
-            shiftLabel="CONST"
-            shiftActive={shift}
-            onClick={() => (shift ? openMode('CONST') : insertText('7', true))}
-          />
-          <NumKey
-            label="8"
-            shiftLabel="CONV"
-            shiftActive={shift}
-            onClick={() => (shift ? openMode('CONV') : insertText('8', true))}
-          />
-          <NumKey
-            label="9"
-            shiftLabel="RESET"
-            shiftActive={shift}
-            onClick={() => (shift ? openMode('RESET') : insertText('9', true))}
-          />
-          <NumKey
-            label="DEL"
-            alphaLabel="UNDO"
-            alphaActive={alpha}
-            variant="blue"
-            onClick={handleDelete}
-          />
-          <NumKey
-            label="AC"
-            shiftLabel="CLR"
-            shiftActive={shift}
-            variant="blue"
-            onClick={() => (shift ? openMode('RESET') : handleClearAC())}
-          />
-
-          <NumKey label="4" reserveLabel onClick={() => insertText('4', true)} />
-          <NumKey label="5" reserveLabel onClick={() => insertText('5', true)} />
-          <NumKey label="6" reserveLabel onClick={() => insertText('6', true)} />
-          <NumKey
-            label="×"
-            shiftLabel="nPr"
-            alphaLabel="GCD"
-            shiftActive={shift}
-            alphaActive={alpha}
-            variant="op"
-            onClick={() =>
-              alpha ? insertText('GCD(', true) : shift ? insertText('nPr(', true) : insertText('×', false)
-            }
-          />
-          <NumKey
-            label="÷"
-            shiftLabel="nCr"
-            alphaLabel="LCM"
-            shiftActive={shift}
-            alphaActive={alpha}
-            variant="op"
-            onClick={() =>
-              alpha ? insertText('LCM(', true) : shift ? insertText('nCr(', true) : insertText('÷', false)
-            }
-          />
-
-          <NumKey label="1" reserveLabel onClick={() => insertText('1', true)} />
-          <NumKey label="2" reserveLabel onClick={() => insertText('2', true)} />
-          <NumKey label="3" reserveLabel onClick={() => insertText('3', true)} />
-          <NumKey
-            label="+"
-            shiftLabel="Pol"
-            alphaLabel="Int"
-            shiftActive={shift}
-            alphaActive={alpha}
-            variant="op"
-            onClick={() =>
-              alpha ? insertText('Int(', true) : shift ? insertText('Pol(', true) : insertText('+', false)
-            }
-          />
-          <NumKey
-            label="-"
-            shiftLabel="Rec"
-            alphaLabel="Intg"
-            shiftActive={shift}
-            alphaActive={alpha}
-            variant="op"
-            onClick={() =>
-              alpha ? insertText('Intg(', true) : shift ? insertText('Rec(', true) : insertText('-', false)
-            }
-          />
-
-          <NumKey
-            label="0"
-            shiftLabel="Rnd"
-            alphaLabel="Abs"
-            shiftActive={shift}
-            alphaActive={alpha}
-            onClick={() =>
-              alpha ? insertText('abs(', true) : shift ? insertText('Rnd(', true) : insertText('0', true)
-            }
-          />
-          <NumKey
-            label="."
-            shiftLabel="Ran#"
-            alphaLabel="RanInt"
-            shiftActive={shift}
-            alphaActive={alpha}
-            onClick={() =>
-              alpha ? insertText('RanInt#(', true) : shift ? insertText('Ran#', true) : insertText('.', true)
-            }
-          />
-          <NumKey
-            label="×10ˣ"
-            shiftLabel="π"
-            alphaLabel="e"
-            shiftActive={shift}
-            alphaActive={alpha}
-            small
-            onClick={() =>
-              alpha ? insertText('e', true) : shift ? insertText('π', true) : insertText('×10^', false)
-            }
-          />
-          <NumKey
-            label="ANS"
-            shiftLabel="%"
-            alphaLabel="PreAns"
-            shiftActive={shift}
-            alphaActive={alpha}
-            small
-            onClick={() =>
-              alpha ? insertText('PreAns', true) : shift ? insertText('%', false) : insertText('Ans', true)
-            }
-          />
-          <NumKey label="=" variant="eq" reserveLabel onClick={handleEvaluate} />
         </div>
       </div>
     </div>
   );
 }
 
-function ModeIcon({ kind }: { kind: MenuEntry['icon'] }) {
-  const c = 'w-[18px] h-[18px]';
-  switch (kind) {
-    case 'calc':
-      return <span className="font-mono text-[10.5px] font-bold leading-none">×÷<br />+−</span>;
-    case 'complex':
-      return <span className="font-serif italic text-[13px] font-bold">i∠</span>;
-    case 'base':
-      return <span className="font-mono text-[8.5px] font-bold leading-none">2 8<br />10 16</span>;
-    case 'matrix':
-      return <span className="font-mono text-[11.5px] font-bold">[⊞]</span>;
-    case 'vector':
-      return <span className="font-mono text-[11.5px] font-bold">↗v</span>;
-    case 'stats':
-      return (
-        <svg viewBox="0 0 18 14" className={c} fill="currentColor">
-          <rect x="2" y="7" width="3" height="6" />
-          <rect x="7" y="3" width="3" height="10" />
-          <rect x="12" y="5" width="3" height="8" />
-        </svg>
-      );
-    case 'dist':
-      return (
-        <svg viewBox="0 0 20 14" className={c} fill="none" stroke="currentColor" strokeWidth="1.6">
-          <path d="M1 12 C5 12, 6 2, 10 2 C14 2, 15 12, 19 12" />
-        </svg>
-      );
-    case 'table':
-      return (
-        <svg viewBox="0 0 18 14" className={c} fill="none" stroke="currentColor" strokeWidth="1.5">
-          <rect x="2" y="1" width="14" height="12" />
-          <line x1="9" y1="1" x2="9" y2="13" />
-          <line x1="2" y1="5" x2="16" y2="5" />
-          <line x1="2" y1="9" x2="16" y2="9" />
-        </svg>
-      );
-    case 'eqn':
-      return <span className="font-mono text-[10px] font-bold">xy=</span>;
-    case 'ineq':
-      return <span className="font-mono text-[10.5px] font-bold">x²&gt;</span>;
-    case 'verify':
-      return <span className="font-mono text-[10.5px] font-bold">✓?</span>;
-    case 'ratio':
-      return <span className="font-mono text-[10.5px] font-bold">a:b</span>;
-  }
+/* ====== HELPER COMPONENTS ====== */
+
+function PixelBadge({ label, active, wide = false }: { label: string; active: boolean; wide?: boolean }) {
+  return (
+    <span
+      className={`inline-flex items-center justify-center h-[9.5px] font-mono text-[6.8px] font-bold leading-none rounded-[1px] ${
+        wide ? 'px-[2px] min-w-[16px]' : 'w-[9.5px]'
+      } ${active ? 'bg-[#141c13] text-[#c4d0bb]' : 'opacity-0 pointer-events-none'}`}
+    >
+      {label}
+    </span>
+  );
+}
+
+function ArrowNavButton({
+  label,
+  ariaLabel,
+  onClick,
+}: {
+  dir: 'up' | 'down' | 'left' | 'right';
+  label: string;
+  ariaLabel: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={ariaLabel}
+      className="w-[24px] h-[18px] rounded-[4px] flex items-center justify-center text-[8.5px] font-bold text-[#e5e7eb] hover:text-[#e0a82e] active:translate-y-[1px] transition-transform cursor-pointer touch-manipulation select-none"
+      style={{
+        background: 'linear-gradient(180deg, #4b525c 0%, #2c3138 60%, #1d2024 100%)',
+        border: '1px solid rgba(255,255,255,0.18)',
+        boxShadow: '0 2px 0 #0a0b0d, inset 0 1px 0 rgba(255,255,255,0.16)',
+      }}
+    >
+      <span className="pointer-events-none leading-none">{label}</span>
+    </button>
+  );
+}
+
+function SilverPillButton({
+  legend,
+  active = false,
+  activeRing = '',
+  ariaLabel,
+  onClick,
+}: {
+  legend: ReactNode;
+  active?: boolean;
+  activeRing?: string;
+  ariaLabel: string;
+  onClick: () => void;
+}) {
+  return (
+    <div className="flex flex-col items-center gap-[2px] select-none">
+      <div className="text-[7px] font-bold tracking-[0.04em] leading-none whitespace-nowrap pointer-events-none">
+        {legend}
+      </div>
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={ariaLabel}
+        aria-pressed={active}
+        className={`w-[30px] h-[16px] rounded-full cursor-pointer transition-transform active:translate-y-[1px] touch-manipulation select-none ${
+          active ? `ring-2 ${activeRing}` : ''
+        }`}
+        style={{
+          background: active
+            ? 'linear-gradient(180deg, #f8fafc 0%, #cbd5e1 100%)'
+            : 'linear-gradient(180deg, #f1f5f9 0%, #cbd5e1 48%, #94a3b8 100%)',
+          border: '1px solid rgba(255,255,255,0.65)',
+          boxShadow: '0 2px 3px rgba(0,0,0,0.65), inset 0 1px 1px rgba(255,255,255,0.9)',
+        }}
+      />
+    </div>
+  );
 }
 
 function SciKey({
   label,
   shiftLabel,
   alphaLabel,
+  shiftPurple = false,
+  alphaPurple = false,
   shiftActive = false,
   alphaActive = false,
   stoHighlight = false,
   onClick,
-  italic = false,
 }: {
-  label: string;
-  shiftLabel?: string;
+  label: ReactNode;
+  shiftLabel?: ReactNode;
   alphaLabel?: string;
+  shiftPurple?: boolean;
+  alphaPurple?: boolean;
   shiftActive?: boolean;
   alphaActive?: boolean;
   stoHighlight?: boolean;
   onClick: () => void;
-  italic?: boolean;
 }) {
+  const shiftColor = shiftPurple ? '#d8a7f2' : '#e0a82e';
+  const alphaColor = alphaPurple ? '#d8a7f2' : '#e85370';
+
   return (
-    <div className="flex flex-col items-stretch">
-      <div className="h-[11px] flex items-center justify-between px-[1px] leading-none overflow-hidden">
+    <div className="flex flex-col items-stretch select-none">
+      <div className="h-[11px] flex items-end justify-between px-[1px] leading-none mb-[2px] pointer-events-none">
         <span
-          className={`text-[7.5px] font-semibold tracking-tight truncate ${
-            shiftActive && shiftLabel ? 'text-[#FEF08A] drop-shadow-[0_0_4px_rgba(250,204,21,0.9)]' : 'text-[#FACC15]'
+          className={`inline-flex items-center text-[6.8px] font-bold tracking-tight whitespace-nowrap ${
+            shiftActive && shiftLabel ? 'brightness-125' : ''
           }`}
+          style={{ color: shiftColor }}
         >
           {shiftLabel ?? ''}
         </span>
         {alphaLabel && (
           <span
-            className={`text-[8px] font-bold tracking-tight ml-0.5 shrink-0 ${
-              (alphaActive || stoHighlight) ? 'text-[#FDA4AF] drop-shadow-[0_0_4px_rgba(251,113,133,0.95)]' : 'text-[#FB7185]'
+            className={`text-[7px] font-bold tracking-tight ml-[2px] shrink-0 ${
+              (alphaActive || stoHighlight) ? 'brightness-125' : ''
             }`}
+            style={{ color: alphaColor }}
           >
             {alphaLabel}
           </span>
@@ -2338,11 +3597,18 @@ function SciKey({
       <button
         type="button"
         onClick={onClick}
-        className={`w-full h-[27px] rounded-[6px] bg-gradient-to-b from-[#343841] to-[#23262D] hover:from-[#434854] hover:to-[#2D313A] border text-[11.5px] font-medium text-[#F3F4F6] shadow-[0_2px_0_#0D0F12] active:translate-y-[1px] active:shadow-none transition-transform cursor-pointer whitespace-nowrap ${
-          stoHighlight ? 'border-[#FB7185]/80' : 'border-white/10'
-        } ${italic ? 'italic font-serif text-[13.5px]' : ''}`}
+        className={`w-full h-[28px] rounded-[5px] flex items-center justify-center text-[10.5px] font-semibold text-[#f8fafc] cursor-pointer active:translate-y-[1.5px] transition-transform whitespace-nowrap touch-manipulation select-none ${
+          stoHighlight ? 'ring-1 ring-[#e85370]' : ''
+        }`}
+        style={{
+          background: 'linear-gradient(180deg, #32363c 0%, #23262b 55%, #1a1c20 100%)',
+          border: '1px solid rgba(255,255,255,0.1)',
+          boxShadow: '0 2.5px 0 #0a0b0d, inset 0 1px 0 rgba(255,255,255,0.12)',
+        }}
       >
-        {label}
+        <span className="pointer-events-none inline-flex items-center justify-center leading-none">
+          {label}
+        </span>
       </button>
     </div>
   );
@@ -2355,47 +3621,39 @@ function NumKey({
   shiftActive = false,
   alphaActive = false,
   reserveLabel = false,
-  onClick,
   variant = 'num',
-  small = false,
+  onClick,
 }: {
-  label: string;
-  shiftLabel?: string;
+  label: ReactNode;
+  shiftLabel?: ReactNode;
   alphaLabel?: string;
   shiftActive?: boolean;
   alphaActive?: boolean;
   reserveLabel?: boolean;
+  variant?: 'num' | 'op' | 'blue';
   onClick: () => void;
-  variant?: 'num' | 'op' | 'blue' | 'eq';
-  small?: boolean;
 }) {
-  const styles =
-    variant === 'blue'
-      ? 'bg-gradient-to-b from-[#2563EB] to-[#1D4ED8] hover:from-[#3B82F6] hover:to-[#2563EB] text-white border-[#60A5FA]/40 shadow-[0_2.5px_0_#1E3A8A]'
-      : variant === 'eq'
-        ? 'bg-gradient-to-b from-[#F8FAFC] to-[#DBEAFE] hover:from-white hover:to-[#BFDBFE] text-[#1D4ED8] border-white shadow-[0_2.5px_0_#64748B]'
-        : variant === 'op'
-          ? 'bg-gradient-to-b from-[#F8FAFC] to-[#E2E8F0] hover:from-white hover:to-[#E2E8F0] text-[#0F172A] border-white/90 shadow-[0_2.5px_0_#64748B]'
-          : 'bg-gradient-to-b from-[#FFFFFF] to-[#E5E7EB] hover:from-white hover:to-[#F3F4F6] text-[#111827] border-white shadow-[0_2.5px_0_#64748B]';
-
-  const hasLegendRow = Boolean(shiftLabel || alphaLabel || reserveLabel);
+  const isBlue = variant === 'blue';
+  const showLegend = Boolean(shiftLabel || alphaLabel || reserveLabel);
 
   return (
-    <div className="relative flex flex-col items-stretch">
-      {hasLegendRow && (
-        <div className="pointer-events-none h-[11px] flex items-center justify-between px-[1px] leading-none overflow-hidden">
+    <div className="flex flex-col items-stretch select-none">
+      {showLegend && (
+        <div className="h-[11px] flex items-end justify-between px-[1px] leading-none mb-[2px] pointer-events-none">
           <span
-            className={`text-[7.5px] font-semibold tracking-tight truncate ${
-              shiftActive && shiftLabel ? 'text-[#FEF08A] drop-shadow-[0_0_4px_rgba(250,204,21,0.9)]' : 'text-[#FACC15]'
+            className={`inline-flex items-center text-[6.8px] font-bold tracking-tight whitespace-nowrap ${
+              shiftActive && shiftLabel && typeof shiftLabel === 'string' ? 'brightness-110' : ''
             }`}
+            style={{ color: '#e0a82e' }}
           >
             {shiftLabel ?? ''}
           </span>
           {alphaLabel && (
             <span
-              className={`text-[7.5px] font-bold tracking-tight ml-0.5 shrink-0 ${
-                alphaActive ? 'text-[#FDA4AF] drop-shadow-[0_0_4px_rgba(251,113,133,0.95)]' : 'text-[#FB7185]'
+              className={`text-[6.8px] font-bold tracking-tight ml-[2px] shrink-0 ${
+                alphaActive ? 'brightness-125' : ''
               }`}
+              style={{ color: '#e85370' }}
             >
               {alphaLabel}
             </span>
@@ -2405,11 +3663,26 @@ function NumKey({
       <button
         type="button"
         onClick={onClick}
-        className={`w-full h-[34px] rounded-[7px] border font-semibold transition-transform active:translate-y-[1.5px] active:shadow-none cursor-pointer tabular-nums flex items-center justify-center whitespace-nowrap ${
-          small ? 'text-[11px] tracking-tight' : variant === 'blue' ? 'text-[13px] tracking-wide' : 'text-[16px]'
-        } ${styles}`}
+        className={`w-full h-[34px] rounded-[7px] flex items-center justify-center font-bold cursor-pointer active:translate-y-[1.5px] transition-transform whitespace-nowrap tabular-nums touch-manipulation select-none ${
+          isBlue ? 'text-[12px] tracking-[0.04em] text-white' : variant === 'op' ? 'text-[17px] text-[#111827]' : 'text-[16.5px] text-[#111827]'
+        }`}
+        style={
+          isBlue
+            ? {
+                background: 'linear-gradient(180deg, #3b82f6 0%, #2563eb 55%, #1d4ed8 100%)',
+                border: '1px solid rgba(147,197,253,0.45)',
+                boxShadow: '0 3px 0 #172554, inset 0 1px 0 rgba(255,255,255,0.28)',
+              }
+            : {
+                background: 'linear-gradient(180deg, #ffffff 0%, #f1f5f9 62%, #d8dee6 100%)',
+                border: '1px solid rgba(255,255,255,0.9)',
+                boxShadow: '0 3px 0 #5b636e, inset 0 1px 0 rgba(255,255,255,0.95)',
+              }
+        }
       >
-        {label}
+        <span className="pointer-events-none inline-flex items-center justify-center leading-none">
+          {label}
+        </span>
       </button>
     </div>
   );

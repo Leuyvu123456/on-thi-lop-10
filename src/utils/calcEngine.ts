@@ -3,7 +3,7 @@
  * tailored for the ONTHI-10 Scientific 580 floating calculator.
  */
 
-export type AngleUnit = 'DEG' | 'RAD';
+export type AngleUnit = 'DEG' | 'RAD' | 'GRAD';
 
 export type VarName = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'x' | 'y' | 'M';
 export const VAR_NAMES: VarName[] = ['A', 'B', 'C', 'D', 'E', 'F', 'x', 'y', 'M'];
@@ -361,8 +361,10 @@ export function evaluateExpression(rawExpr: string, ctx: EvalContext): EvalResul
     const peek = () => tokens[pos];
     const consume = () => tokens[pos++];
 
-    const toRad = (v: number) => (ctx.angleUnit === 'DEG' ? (v * Math.PI) / 180 : v);
-    const fromRad = (v: number) => (ctx.angleUnit === 'DEG' ? (v * 180) / Math.PI : v);
+    const toRad = (v: number) =>
+      ctx.angleUnit === 'DEG' ? (v * Math.PI) / 180 : ctx.angleUnit === 'GRAD' ? (v * Math.PI) / 200 : v;
+    const fromRad = (v: number) =>
+      ctx.angleUnit === 'DEG' ? (v * 180) / Math.PI : ctx.angleUnit === 'GRAD' ? (v * 200) / Math.PI : v;
 
     const parseAddSub = (): number => {
       let left = parseMulDiv();
@@ -419,6 +421,8 @@ export function evaluateExpression(rawExpr: string, ctx: EvalContext): EvalResul
         } else if (op === '°') {
           if (ctx.angleUnit === 'RAD') {
             val = (val * Math.PI) / 180;
+          } else if (ctx.angleUnit === 'GRAD') {
+            val = (val * 200) / 180;
           }
         }
       }
@@ -1070,4 +1074,377 @@ export const UNIT_CONVERSIONS: QuickConversion[] = [
   { label: 'deg → rad', unit: 'rad', convert: (v) => (v * Math.PI) / 180 },
   { label: 'rad → deg', unit: '°', convert: (v) => (v * 180) / Math.PI },
 ];
+
+export interface ComplexVal {
+  re: number;
+  im: number;
+}
+
+export interface ComplexEvalResult {
+  ok: boolean;
+  value?: ComplexVal;
+  error?: string;
+}
+
+/** Format a complex number cleanly for LCD display (a+bi). */
+export function formatComplex(z: ComplexVal): string {
+  const re = Math.abs(z.re) < 1e-11 ? 0 : cleanNumber(z.re);
+  const im = Math.abs(z.im) < 1e-11 ? 0 : cleanNumber(z.im);
+  if (re === 0 && im === 0) return '0';
+  if (im === 0) return formatCalcNumber(re);
+  const imAbs = Math.abs(im);
+  const imPart = Math.abs(imAbs - 1) < 1e-11 ? 'i' : `${formatCalcNumber(imAbs)}i`;
+  if (re === 0) return im < 0 ? `-${imPart}` : imPart;
+  return `${formatCalcNumber(re)}${im < 0 ? '−' : '+'}${imPart}`;
+}
+
+/** Format a complex number in polar form r∠θ. */
+export function formatComplexPolar(z: ComplexVal, angleUnit: AngleUnit): string {
+  const r = cleanNumber(Math.hypot(z.re, z.im));
+  if (r === 0) return '0∠0';
+  const rad = Math.atan2(z.im, z.re);
+  const ang =
+    angleUnit === 'DEG' ? (rad * 180) / Math.PI : angleUnit === 'GRAD' ? (rad * 200) / Math.PI : rad;
+  return `${formatCalcNumber(r)}∠${formatCalcNumber(ang)}`;
+}
+
+/** Safe recursive-descent complex expression evaluator supporting i, ∠, +−×÷, ^, (), Ans, vars. */
+export function evaluateComplexExpression(
+  rawExpr: string,
+  ctx: { angleUnit: AngleUnit; ans: ComplexVal; vars?: Partial<Record<VarName, number>> }
+): ComplexEvalResult {
+  const trimmed = rawExpr.trim();
+  if (!trimmed) return { ok: true, value: { re: 0, im: 0 } };
+
+  try {
+    const pre = autoCloseParens(
+      trimmed
+        .replace(/\s+/g, '')
+        .replace(/×10\^/g, '*10^')
+        .replace(/×/g, '*')
+        .replace(/÷/g, '/')
+        .replace(/−/g, '-')
+        .replace(/–/g, '-')
+        .replace(/π/g, 'pi')
+        .replace(/²/g, '^2')
+        .replace(/³/g, '^3')
+        .replace(/⁻¹/g, '^(-1)')
+        .replace(/√\(/g, 'sqrt(')
+        .replace(/√([0-9.]+)/g, 'sqrt($1)')
+    );
+
+    const toRad = (v: number) =>
+      ctx.angleUnit === 'DEG' ? (v * Math.PI) / 180 : ctx.angleUnit === 'GRAD' ? (v * Math.PI) / 200 : v;
+    const fromRad = (v: number) =>
+      ctx.angleUnit === 'DEG' ? (v * 180) / Math.PI : ctx.angleUnit === 'GRAD' ? (v * 200) / Math.PI : v;
+
+    type CTok = { type: 'num' | 'id' | 'op' | 'lp' | 'rp' | 'comma' | 'angle'; value: string };
+    const tokens: CTok[] = [];
+    let i = 0;
+    while (i < pre.length) {
+      const ch = pre[i];
+      if (/[0-9.]/.test(ch)) {
+        let num = ch;
+        i += 1;
+        while (i < pre.length && /[0-9.]/.test(pre[i])) {
+          num += pre[i];
+          i += 1;
+        }
+        tokens.push({ type: 'num', value: num });
+      } else if (/[a-zA-Z_]/.test(ch)) {
+        let id = ch;
+        i += 1;
+        while (i < pre.length && /[a-zA-Z0-9_]/.test(pre[i])) {
+          id += pre[i];
+          i += 1;
+        }
+        // Split trailing 'i' on things like 2xi? No, keep known words intact
+        tokens.push({ type: 'id', value: id });
+      } else if (ch === '(') {
+        tokens.push({ type: 'lp', value: ch });
+        i += 1;
+      } else if (ch === ')') {
+        tokens.push({ type: 'rp', value: ch });
+        i += 1;
+      } else if (ch === ',') {
+        tokens.push({ type: 'comma', value: ch });
+        i += 1;
+      } else if (ch === '∠') {
+        tokens.push({ type: 'angle', value: ch });
+        i += 1;
+      } else if ('+-*/^'.includes(ch)) {
+        tokens.push({ type: 'op', value: ch });
+        i += 1;
+      } else {
+        throw new Error('Syntax ERROR');
+      }
+    }
+
+    // Insert implicit multiplication (e.g. 3i -> 3*i, 2(1+i) -> 2*(1+i), (1+i)(1-i))
+    const KNOWN_C = new Set(['i', 'pi', 'e', 'Ans', 'ans', 'A', 'B', 'C', 'D', 'E', 'F', 'x', 'y', 'M']);
+    const out: CTok[] = [];
+    for (const cur of tokens) {
+      const prev = out[out.length - 1];
+      if (prev) {
+        const pv = prev.type === 'num' || prev.type === 'rp' || (prev.type === 'id' && KNOWN_C.has(prev.value));
+        const cv = cur.type === 'lp' || cur.type === 'id' || cur.type === 'num';
+        if (pv && cv) out.push({ type: 'op', value: '*' });
+      }
+      out.push(cur);
+    }
+
+    const cAdd = (a: ComplexVal, b: ComplexVal): ComplexVal => ({ re: a.re + b.re, im: a.im + b.im });
+    const cSub = (a: ComplexVal, b: ComplexVal): ComplexVal => ({ re: a.re - b.re, im: a.im - b.im });
+    const cMul = (a: ComplexVal, b: ComplexVal): ComplexVal => ({
+      re: a.re * b.re - a.im * b.im,
+      im: a.re * b.im + a.im * b.re,
+    });
+    const cDiv = (a: ComplexVal, b: ComplexVal): ComplexVal => {
+      const d = b.re * b.re + b.im * b.im;
+      if (d < 1e-24) throw new Error('Math ERROR');
+      return { re: (a.re * b.re + a.im * b.im) / d, im: (a.im * b.re - a.re * b.im) / d };
+    };
+    const cPow = (a: ComplexVal, b: ComplexVal): ComplexVal => {
+      if (Math.abs(b.im) < 1e-12 && Math.abs(b.re - Math.round(b.re)) < 1e-12) {
+        const n = Math.round(b.re);
+        if (n === 0) return { re: 1, im: 0 };
+        let res: ComplexVal = { re: 1, im: 0 };
+        let base = n < 0 ? cDiv({ re: 1, im: 0 }, a) : a;
+        let k = Math.abs(n);
+        while (k > 0) {
+          if (k & 1) res = cMul(res, base);
+          base = cMul(base, base);
+          k >>= 1;
+        }
+        return res;
+      }
+      const r = Math.hypot(a.re, a.im);
+      if (r === 0) return { re: 0, im: 0 };
+      const theta = Math.atan2(a.im, a.re);
+      const lnr = Math.log(r);
+      const expRe = b.re * lnr - b.im * theta;
+      const expIm = b.re * theta + b.im * lnr;
+      const mag = Math.exp(expRe);
+      return { re: mag * Math.cos(expIm), im: mag * Math.sin(expIm) };
+    };
+
+    let pos = 0;
+    const peek = () => out[pos];
+    const eat = () => out[pos++];
+
+    const parseAdd = (): ComplexVal => {
+      let left = parseMul();
+      while (peek()?.type === 'op' && (peek().value === '+' || peek().value === '-')) {
+        const op = eat().value;
+        const right = parseMul();
+        left = op === '+' ? cAdd(left, right) : cSub(left, right);
+      }
+      return left;
+    };
+
+    const parseMul = (): ComplexVal => {
+      let left = parseUnary();
+      while (peek()?.type === 'op' && (peek().value === '*' || peek().value === '/')) {
+        const op = eat().value;
+        const right = parseUnary();
+        left = op === '*' ? cMul(left, right) : cDiv(left, right);
+      }
+      return left;
+    };
+
+    const parseUnary = (): ComplexVal => {
+      if (peek()?.type === 'op' && (peek().value === '+' || peek().value === '-')) {
+        const op = eat().value;
+        const v = parseUnary();
+        return op === '-' ? { re: -v.re, im: -v.im } : v;
+      }
+      return parsePolar();
+    };
+
+    const parsePolar = (): ComplexVal => {
+      const mag = parsePow();
+      if (peek()?.type === 'angle') {
+        eat();
+        const ang = parsePow();
+        const r = mag.re;
+        const th = toRad(ang.re);
+        return { re: r * Math.cos(th), im: r * Math.sin(th) };
+      }
+      return mag;
+    };
+
+    const parsePow = (): ComplexVal => {
+      const base = parsePrimary();
+      if (peek()?.type === 'op' && peek().value === '^') {
+        eat();
+        const exp = parseUnary();
+        return cPow(base, exp);
+      }
+      return base;
+    };
+
+    const parsePrimary = (): ComplexVal => {
+      const t = peek();
+      if (!t) throw new Error('Syntax ERROR');
+      if (t.type === 'num') {
+        eat();
+        const n = Number(t.value);
+        if (!Number.isFinite(n)) throw new Error('Syntax ERROR');
+        return { re: n, im: 0 };
+      }
+      if (t.type === 'lp') {
+        eat();
+        const v = parseAdd();
+        if (peek()?.type !== 'rp') throw new Error('Syntax ERROR');
+        eat();
+        return v;
+      }
+      if (t.type === 'id') {
+        eat();
+        const name = t.value;
+        const lower = name.toLowerCase();
+        if (name === 'i') return { re: 0, im: 1 };
+        if (lower === 'pi') return { re: Math.PI, im: 0 };
+        if (name === 'e') return { re: Math.E, im: 0 };
+        if (lower === 'ans') return ctx.ans;
+        if (name === 'A' || name === 'B' || name === 'C' || name === 'D' || name === 'E' || name === 'F' || name === 'M' || name === 'x' || name === 'y') {
+          return { re: ctx.vars?.[name as VarName] ?? 0, im: 0 };
+        }
+        let arg: ComplexVal;
+        if (peek()?.type === 'lp') {
+          eat();
+          arg = parseAdd();
+          if (peek()?.type !== 'rp') throw new Error('Syntax ERROR');
+          eat();
+        } else {
+          arg = parseUnary();
+        }
+        switch (lower) {
+          case 'abs':
+            return { re: Math.hypot(arg.re, arg.im), im: 0 };
+          case 'arg':
+            return { re: fromRad(Math.atan2(arg.im, arg.re)), im: 0 };
+          case 'conjg':
+            return { re: arg.re, im: -arg.im };
+          case 'rep':
+            return { re: arg.re, im: 0 };
+          case 'imp':
+            return { re: arg.im, im: 0 };
+          case 'sqrt': {
+            const r = Math.hypot(arg.re, arg.im);
+            const th = Math.atan2(arg.im, arg.re) / 2;
+            return { re: Math.sqrt(r) * Math.cos(th), im: Math.sqrt(r) * Math.sin(th) };
+          }
+          case 'sin':
+            return { re: Math.sin(toRad(arg.re)), im: 0 };
+          case 'cos':
+            return { re: Math.cos(toRad(arg.re)), im: 0 };
+          case 'tan':
+            return { re: Math.tan(toRad(arg.re)), im: 0 };
+          default:
+            throw new Error('Syntax ERROR');
+        }
+      }
+      throw new Error('Syntax ERROR');
+    };
+
+    const res = parseAdd();
+    if (pos < out.length) throw new Error('Syntax ERROR');
+    if (!Number.isFinite(res.re) || !Number.isFinite(res.im)) return { ok: false, error: 'Math ERROR' };
+    return { ok: true, value: { re: cleanNumber(res.re), im: cleanNumber(res.im) } };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Syntax ERROR' };
+  }
+}
+
+/**
+ * Solve quartic equation ax⁴ + bx³ + cx² + dx + e = 0 via Durand-Kerner method.
+ * Returns sorted unique real roots.
+ */
+export function solveQuartic(a: number, b: number, c: number, d: number, e: number): number[] {
+  if (Math.abs(a) < 1e-12) {
+    return solveCubic(b, c, d, e).roots;
+  }
+  const B = b / a;
+  const C = c / a;
+  const D = d / a;
+  const E = e / a;
+
+  const evalP = (z: ComplexVal): ComplexVal => {
+    // Horner: (((z + B)z + C)z + D)z + E
+    const mul = (u: ComplexVal, v: ComplexVal): ComplexVal => ({
+      re: u.re * v.re - u.im * v.im,
+      im: u.re * v.im + u.im * v.re,
+    });
+    let r: ComplexVal = { re: z.re + B, im: z.im };
+    r = mul(r, z); r = { re: r.re + C, im: r.im };
+    r = mul(r, z); r = { re: r.re + D, im: r.im };
+    r = mul(r, z); r = { re: r.re + E, im: r.im };
+    return r;
+  };
+
+  // Starting guesses on circle in complex plane
+  const roots: ComplexVal[] = [0, 1, 2, 3].map((k) => {
+    const ang = (k * Math.PI) / 2 + 0.37;
+    return { re: 1.3 * Math.cos(ang), im: 1.3 * Math.sin(ang) };
+  });
+
+  for (let iter = 0; iter < 120; iter += 1) {
+    let maxStep = 0;
+    for (let i = 0; i < 4; i += 1) {
+      const zi = roots[i];
+      const pz = evalP(zi);
+      let denom: ComplexVal = { re: 1, im: 0 };
+      for (let j = 0; j < 4; j += 1) {
+        if (i === j) continue;
+        const diff = { re: zi.re - roots[j].re, im: zi.im - roots[j].im };
+        denom = { re: denom.re * diff.re - denom.im * diff.im, im: denom.re * diff.im + denom.im * diff.re };
+      }
+      const dm = denom.re * denom.re + denom.im * denom.im;
+      if (dm < 1e-24) continue;
+      const step = { re: (pz.re * denom.re + pz.im * denom.im) / dm, im: (pz.im * denom.re - pz.re * denom.im) / dm };
+      roots[i] = { re: zi.re - step.re, im: zi.im - step.im };
+      maxStep = Math.max(maxStep, Math.hypot(step.re, step.im));
+    }
+    if (maxStep < 1e-11) break;
+  }
+
+  const reals: number[] = [];
+  for (const r of roots) {
+    if (Math.abs(r.im) < 1e-6) {
+      const val = cleanNumber(r.re);
+      if (!reals.some((x) => Math.abs(x - val) < 1e-5)) {
+        reals.push(val);
+      }
+    }
+  }
+  return reals.sort((x, y) => x - y);
+}
+
+/** Solve n×(n+1) linear system via Gaussian elimination with partial pivoting (supports 2–4 unknowns). */
+export function solveLinearSystemN(matrix: number[][]): { kind: 'unique' | 'infinite' | 'none'; values?: number[] } {
+  const n = matrix.length;
+  const a = matrix.map((row) => row.map((v) => (Number.isFinite(v) ? v : 0)));
+  for (let col = 0; col < n; col += 1) {
+    let pivotRow = col;
+    for (let r = col + 1; r < n; r += 1) {
+      if (Math.abs(a[r][col]) > Math.abs(a[pivotRow][col])) pivotRow = r;
+    }
+    if (Math.abs(a[pivotRow][col]) < 1e-11) {
+      // Check consistency
+      const inconsistent = a.some((row) => row.slice(0, n).every((v) => Math.abs(v) < 1e-10) && Math.abs(row[n]) > 1e-9);
+      return { kind: inconsistent ? 'none' : 'infinite' };
+    }
+    [a[col], a[pivotRow]] = [a[pivotRow], a[col]];
+    const piv = a[col][col];
+    for (let j = col; j <= n; j += 1) a[col][j] /= piv;
+    for (let r = 0; r < n; r += 1) {
+      if (r === col) continue;
+      const factor = a[r][col];
+      for (let j = col; j <= n; j += 1) a[r][j] -= factor * a[col][j];
+    }
+  }
+  return { kind: 'unique', values: a.map((row) => cleanNumber(row[n])) };
+}
+
 
