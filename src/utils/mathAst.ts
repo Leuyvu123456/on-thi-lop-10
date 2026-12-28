@@ -13,7 +13,8 @@ export type ExprSlotName =
   | 'exp'
   | 'base'
   | 'lower'
-  | 'upper';
+  | 'upper'
+  | 'digits';
 
 export type ExprNode =
   | { id: string; type: 'char'; value: string }
@@ -26,7 +27,8 @@ export type ExprNode =
   | { id: string; type: 'integral'; lower: ExprNode[]; upper: ExprNode[]; body: ExprNode[] }
   | { id: string; type: 'sum'; lower: ExprNode[]; upper: ExprNode[]; body: ExprNode[] }
   | { id: string; type: 'prod'; lower: ExprNode[]; upper: ExprNode[]; body: ExprNode[] }
-  | { id: string; type: 'abs'; body: ExprNode[] };
+  | { id: string; type: 'abs'; body: ExprNode[] }
+  | { id: string; type: 'recurring'; digits: ExprNode[] };
 
 export interface CursorState {
   parentId: string | 'ROOT';
@@ -74,6 +76,8 @@ export function getContainerSlots(node: ExprNode): ExprSlotName[] {
       return ['lower', 'upper', 'body'];
     case 'abs':
       return ['body'];
+    case 'recurring':
+      return ['digits'];
     default:
       return [];
   }
@@ -107,6 +111,9 @@ export function getSlotArray(node: ExprNode, slot: ExprSlotName): ExprNode[] {
     if (slot === 'body') return node.body;
     return [];
   }
+  if (node.type === 'recurring') {
+    return slot === 'digits' ? node.digits : [];
+  }
   return [];
 }
 
@@ -139,6 +146,9 @@ function setSlotArray(node: ExprNode, slot: ExprSlotName, next: ExprNode[]): Exp
     if (slot === 'lower') return { ...node, lower: next };
     if (slot === 'upper') return { ...node, upper: next };
     if (slot === 'body') return { ...node, body: next };
+  }
+  if (node.type === 'recurring') {
+    if (slot === 'digits') return { ...node, digits: next };
   }
   return node;
 }
@@ -176,6 +186,8 @@ export function cloneAst(nodes: ExprNode[]): ExprNode[] {
         };
       case 'abs':
         return { ...n, body: cloneAst(n.body) };
+      case 'recurring':
+        return { ...n, digits: cloneAst(n.digits) };
     }
   });
 }
@@ -342,7 +354,8 @@ export type ContainerKind =
   | 'integral'
   | 'sum'
   | 'prod'
-  | 'abs';
+  | 'abs'
+  | 'recurring';
 
 /** Insert structured template node with dashed empty boxes □ and place cursor in first slot */
 export function insertContainerAtCursor(
@@ -397,6 +410,10 @@ export function insertContainerAtCursor(
     case 'abs':
       node = { id: nextNodeId(), type: 'abs', body: [] };
       targetSlot = 'body';
+      break;
+    case 'recurring':
+      node = { id: nextNodeId(), type: 'recurring', digits: [] };
+      targetSlot = 'digits';
       break;
   }
 
@@ -769,6 +786,7 @@ export function astToExpression(nodes: ExprNode[]): string {
         prev.type === 'sum' ||
         prev.type === 'prod' ||
         prev.type === 'abs' ||
+        prev.type === 'recurring' ||
         (prev.type === 'char' &&
           (prev.value === ')' ||
             prev.value === 'π' ||
@@ -873,6 +891,34 @@ export function astToExpression(nodes: ExprNode[]): string {
         parts.push(`abs(${astToExpression(n.body)})`);
         break;
       }
+      case 'recurring': {
+        const repDigits = astToExpression(n.digits).replace(/\D/g, '');
+        if (!repDigits) {
+          parts.push('0');
+          break;
+        }
+        // Pull trailing decimal prefix (e.g. "0.", "9.", "0.1") immediately before recurring node
+        let combined = parts.join('');
+        const prefixMatch = combined.match(/(\d*)\.(\d*)$/);
+        let intStr = '0';
+        let nonRepStr = '';
+        if (prefixMatch) {
+          intStr = prefixMatch[1] || '0';
+          nonRepStr = prefixMatch[2] || '';
+          combined = combined.slice(0, combined.length - prefixMatch[0].length);
+          parts.length = 0;
+          if (combined) parts.push(combined);
+        }
+        const allBefore = BigInt((intStr + nonRepStr) || '0');
+        const allWithRep = BigInt(intStr + nonRepStr + repDigits);
+        const rawNum = allWithRep - allBefore;
+        const rawDen = BigInt('9'.repeat(repDigits.length) + '0'.repeat(nonRepStr.length));
+        const g = gcdBigInt(rawNum, rawDen);
+        const rNum = rawNum / g;
+        const rDen = rawDen / g;
+        parts.push(`((${rNum.toString()})/(${rDen.toString()}))`);
+        break;
+      }
     }
   }
 
@@ -910,6 +956,8 @@ export function astToDisplayText(nodes: ExprNode[]): string {
           return `∏[x=${astToDisplayText(n.lower)},${astToDisplayText(n.upper)}](${astToDisplayText(n.body)})`;
         case 'abs':
           return `|${astToDisplayText(n.body)}|`;
+        case 'recurring':
+          return `(${astToDisplayText(n.digits)})`;
       }
     })
     .join('');
@@ -1019,6 +1067,17 @@ function gcdInt(a: number, b: number): number {
     x = t;
   }
   return x || 1;
+}
+
+function gcdBigInt(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x === 0n ? 1n : x;
 }
 
 function isSquareFree(n: number): boolean {

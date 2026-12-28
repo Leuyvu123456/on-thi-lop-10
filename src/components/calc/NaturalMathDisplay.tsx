@@ -317,6 +317,20 @@ function renderNode(node: ExprNode, ctx: RenderCtx, depth: number): ReactNode {
           {renderSlot(node.body, node.id, 'body', ctx, depth + 1, true)}
         </span>
       );
+
+    case 'recurring':
+      return (
+        <span
+          key={node.id}
+          className="inline-flex items-baseline align-baseline mx-[0.5px]"
+        >
+          <span style={{ fontSize: '0.72em', verticalAlign: '0.12em', margin: '0 0.5px' }}>(</span>
+          <span className="inline-flex items-center leading-none">
+            {renderSlot(node.digits, node.id, 'digits', ctx, depth + 1, true)}
+          </span>
+          <span style={{ fontSize: '0.72em', verticalAlign: '0.12em', margin: '0 0.5px' }}>)</span>
+        </span>
+      );
   }
 }
 

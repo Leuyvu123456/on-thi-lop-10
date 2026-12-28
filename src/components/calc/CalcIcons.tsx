@@ -277,6 +277,16 @@ export function LegendMixedFraction() {
   );
 }
 
+export function LegendRecurringBox() {
+  return (
+    <svg viewBox="0 0 18 11" className="w-[16px] h-[9.5px] pointer-events-none" aria-hidden="true">
+      <path d="M4.2 1.2 C2.2 3.2 2.2 7.8 4.2 9.8" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      <rect x="6" y="2.4" width="6" height="6.2" fill="none" stroke="currentColor" strokeWidth="1" strokeDasharray="1.5 0.9" />
+      <path d="M13.8 1.2 C15.8 3.2 15.8 7.8 13.8 9.8" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function KeyShiftIntegralDeriv() {
   return (
     <span className="inline-flex items-center font-serif leading-none pointer-events-none">

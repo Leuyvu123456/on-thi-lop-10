@@ -49,6 +49,7 @@ import {
   LegendNthRootBox,
   LegendPower10Box,
   LegendPowerEBox,
+  LegendRecurringBox,
   type MenuIconKind,
 } from './calc/CalcIcons';
 import { NaturalMathExpr, NaturalMathResult } from './calc/NaturalMathDisplay';
@@ -1140,6 +1141,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
           sum: '',
           prod: '',
           abs: 'abs(',
+          recurring: '',
         };
         if (fallbackMap[kind]) insertText(fallbackMap[kind], true);
         return;
@@ -1585,6 +1587,57 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       } else {
         setErrorText(solved.error ?? "Can't Solve");
       }
+      return;
+    }
+
+    // Authentic Casio remainder division (a ÷R b -> q, R=r)
+    if (source.includes('÷R')) {
+      const remParts = source.split('÷R');
+      if (remParts.length !== 2) {
+        setErrorText('Syntax ERROR');
+        return;
+      }
+      const aExpr = remParts[0].trim();
+      const bExpr = remParts[1].trim();
+      if (!aExpr || !bExpr) {
+        setErrorText('Syntax ERROR');
+        return;
+      }
+      const rA = evaluateExpression(aExpr, { angleUnit, ans, preAns, memory, vars });
+      const rB = evaluateExpression(bExpr, { angleUnit, ans, preAns, memory, vars });
+      if (!rA.ok || !rB.ok || rA.value === undefined || rB.value === undefined) {
+        setErrorText('Math ERROR');
+        return;
+      }
+      const aNum = rA.value;
+      const bNum = rB.value;
+      if (
+        !Number.isFinite(aNum) ||
+        !Number.isFinite(bNum) ||
+        Math.abs(aNum - Math.round(aNum)) > 1e-9 ||
+        Math.abs(bNum - Math.round(bNum)) > 1e-9
+      ) {
+        setErrorText('Math ERROR');
+        return;
+      }
+      const a = Math.round(aNum);
+      const b = Math.round(bNum);
+      if (b === 0) {
+        setErrorText('Math ERROR');
+        return;
+      }
+      const q = Math.trunc(a / b);
+      const r = a - q * b;
+      const outText = `${q}, R=${r}`;
+      setPreAns(ans);
+      setAns(q);
+      setLastValue(q);
+      setResultText(outText);
+      setLastExactText(null);
+      setDisplayFmt('DEC');
+      setHistory((h) => [...h.slice(-24), { expr: displaySrc, result: outText, value: q }]);
+      setHistoryIdx(-1);
+      setJustEvaluated(true);
       return;
     }
 
@@ -2478,6 +2531,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
 
       const isMultiPairResult =
         resultText !== null && (resultText.includes('θ=') || resultText.includes('Y='));
+      const isRemainderResult = resultText !== null && resultText.includes(', R=');
 
       return (
         <div className="flex flex-col justify-between h-full px-[7px] pt-[2px] overflow-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -2510,9 +2564,11 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                       ? 'text-[17px] font-bold'
                       : isMultiPairResult
                         ? 'text-[14px] font-bold leading-none whitespace-nowrap'
-                        : isFracResult
-                          ? 'text-[20px] font-bold leading-none'
-                          : 'text-[28px] font-bold leading-none'
+                        : isRemainderResult
+                          ? 'text-[21px] font-bold leading-none whitespace-nowrap'
+                          : isFracResult
+                            ? 'text-[20px] font-bold leading-none'
+                            : 'text-[28px] font-bold leading-none'
                   }
                 >
                   <NaturalMathResult text={resultText} />
@@ -3260,7 +3316,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 <SilverPillButton
                   legend={
                     <span className="inline-flex items-baseline gap-[2px]">
-                      <span className="text-[#f1f5f9]">MENU</span>
+                      <span className="text-[#ffffff]">MENU</span>
                       <span className="text-[6px] text-[#e0a82e]">SETUP</span>
                     </span>
                   }
@@ -3398,17 +3454,25 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 <SciKey
                   label={<KeyFraction />}
                   shiftLabel={<LegendMixedFraction />}
+                  alphaLabel={<span className="text-[8.5px] font-bold leading-none">÷R</span>}
                   shiftActive={shift}
+                  alphaActive={alpha}
                   onClick={() => {
                     if (shift) { insertAstContainer('mixedFraction', true); return; }
+                    if (alpha) { insertText('÷R', false); return; }
                     insertAstFraction();
                   }}
                 />
                 <SciKey
                   label={<KeySqrt />}
                   shiftLabel={<LegendCubeRootBox />}
+                  alphaLabel={<LegendRecurringBox />}
                   shiftActive={shift}
-                  onClick={() => insertAstContainer(shift ? 'cbrt' : 'sqrt', true)}
+                  alphaActive={alpha}
+                  onClick={() => {
+                    if (alpha) { insertAstContainer('recurring', false); return; }
+                    insertAstContainer(shift ? 'cbrt' : 'sqrt', true);
+                  }}
                 />
                 <SciKey
                   label={
@@ -3417,7 +3481,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                       <sup className="text-[10px]">2</sup>
                     </span>
                   }
-                  shiftLabel="x³"
+                  shiftLabel={<span className="text-[9.5px] leading-none">x³</span>}
                   blueLabel="DEC"
                   shiftActive={shift}
                   onClick={() => {
@@ -3987,7 +4051,7 @@ function SciKey({
 }: {
   label: ReactNode;
   shiftLabel?: ReactNode;
-  alphaLabel?: string;
+  alphaLabel?: ReactNode;
   blueLabel?: string;
   legendLarge?: boolean;
   compactLabel?: boolean;
@@ -4017,7 +4081,7 @@ function SciKey({
         </span>
         {rightLabel && (
           <span
-            className={`${blueLabel ? 'text-[9px]' : legendSizeCls} font-bold tracking-tight ml-[1px] shrink-0 whitespace-nowrap ${
+            className={`inline-flex items-center ${blueLabel ? 'text-[9px]' : legendSizeCls} font-bold tracking-tight ml-[1px] shrink-0 whitespace-nowrap ${
               !blueLabel && (alphaActive || stoHighlight) ? 'brightness-125' : ''
             }`}
             style={{ color: rightColor }}
