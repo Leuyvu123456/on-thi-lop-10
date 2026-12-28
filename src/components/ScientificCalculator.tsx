@@ -33,6 +33,7 @@ import {
   solveQuartic,
   toFractionString,
   toMixedFractionString,
+  toRepeatingDecimalString,
 } from '../utils/calcEngine';
 import {
   ClassWizMenuIcon,
@@ -64,6 +65,7 @@ import {
   insertBasePowerBoxAtCursor,
   insertContainerAtCursor,
   insertFractionAtCursor,
+  insertPowerAtCursor,
   insertPrefilledPowerAtCursor,
   insertTokenAtCursor,
   isAstEmpty,
@@ -97,7 +99,7 @@ type ScreenMode =
   | 'INT'
   | 'DERIV';
 
-type DisplayFormat = 'DEC' | 'FRAC' | 'MIXED' | 'DMS' | 'ENG' | 'FACT';
+type DisplayFormat = 'DEC' | 'FRAC' | 'REPEAT' | 'MIXED' | 'DMS' | 'ENG' | 'FACT';
 type EqnStep = 'TYPE' | 'DIM' | 'GRID' | 'RESULT';
 type EqnType = 'SYS' | 'POLY';
 type IneqStep = 'SIGN' | 'GRID' | 'RESULT';
@@ -111,18 +113,18 @@ interface MenuEntry {
 }
 
 const MENU_ITEMS: MenuEntry[] = [
-  { key: '1', label: 'Calculate', mode: 'CALC', icon: 'calc' },
-  { key: '2', label: 'Complex', mode: 'COMPLEX', icon: 'complex' },
-  { key: '3', label: 'Base-N', mode: 'BASE', icon: 'base' },
-  { key: '4', label: 'Matrix', mode: 'MATRIX', icon: 'matrix' },
-  { key: '5', label: 'Vector', mode: 'VECTOR', icon: 'vector' },
-  { key: '6', label: 'Statistics', mode: 'STATS', icon: 'stats' },
-  { key: '7', label: 'Distribution', mode: 'DIST', icon: 'dist' },
-  { key: '8', label: 'Spreadsheet', mode: 'SPREADSHEET', icon: 'spreadsheet' },
-  { key: '9', label: 'Table', mode: 'TABLE', icon: 'table' },
-  { key: 'A', label: 'Equation/Func', mode: 'EQN', icon: 'eqn' },
-  { key: 'B', label: 'Inequality', mode: 'INEQ', icon: 'ineq' },
-  { key: 'C', label: 'Ratio', mode: 'RATIO', icon: 'ratio' },
+  { key: '1', label: 'Tính toán', mode: 'CALC', icon: 'calc' },
+  { key: '2', label: 'Số phức', mode: 'COMPLEX', icon: 'complex' },
+  { key: '3', label: 'Hệ đếm cơ số N', mode: 'BASE', icon: 'base' },
+  { key: '4', label: 'Ma trận', mode: 'MATRIX', icon: 'matrix' },
+  { key: '5', label: 'Vectơ', mode: 'VECTOR', icon: 'vector' },
+  { key: '6', label: 'Thống kê', mode: 'STATS', icon: 'stats' },
+  { key: '7', label: 'Phân phối', mode: 'DIST', icon: 'dist' },
+  { key: '8', label: 'Bảng tính', mode: 'SPREADSHEET', icon: 'spreadsheet' },
+  { key: '9', label: 'Bảng giá trị', mode: 'TABLE', icon: 'table' },
+  { key: 'A', label: 'Phương trình/Hàm số', mode: 'EQN', icon: 'eqn' },
+  { key: 'B', label: 'Bất phương trình', mode: 'INEQ', icon: 'ineq' },
+  { key: 'C', label: 'Tỉ lệ thức', mode: 'RATIO', icon: 'ratio' },
 ];
 
 type CalcVars = Record<VarName, number>;
@@ -704,7 +706,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     [ast, cursor, justEvaluated]
   );
 
-  // Synchronous vertical & horizontal auto-pan via useLayoutEffect (scaled accurately)
+  // Synchronous vertical & horizontal auto-pan via useLayoutEffect (allows positive panY for stacked powers)
   useLayoutEffect(() => {
     const vp = lcdViewportRef.current;
     const inner = exprInnerRef.current;
@@ -724,51 +726,92 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     const innerRect = inner.getBoundingClientRect();
     const vpW = vpRect.width / safeScale;
     const vpH = vpRect.height / safeScale;
-    const innerW = innerRect.width / safeScale;
-    const innerH = innerRect.height / safeScale;
 
-    const minPanX = Math.min(0, vpW - innerW - 8);
-    const minPanY = Math.min(0, vpH - innerH - 4);
+    // Measure true visual bounds including elevated nested superscripts & active cursor
+    let contentTop = innerRect.top;
+    let contentBottom = innerRect.bottom;
+    let contentLeft = innerRect.left;
+    let contentRight = innerRect.right;
 
-    let nextX = Math.min(0, Math.max(minPanX, pan.x));
-    let nextY = Math.min(0, Math.max(minPanY, pan.y));
+    const elevatedNodes = inner.querySelectorAll('sup, [data-power-exp="true"], .lcd-cursor');
+    elevatedNodes.forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      if (r.top < contentTop) contentTop = r.top;
+      if (r.bottom > contentBottom) contentBottom = r.bottom;
+      if (r.left < contentLeft) contentLeft = r.left;
+      if (r.right > contentRight) contentRight = r.right;
+    });
+
+    // Convert current transformed positions back to unshifted coordinates (pan = 0)
+    const unshiftedTop = (contentTop - vpRect.top) / safeScale - pan.y;
+    const unshiftedBottom = (contentBottom - vpRect.top) / safeScale - pan.y;
+    const unshiftedLeft = (contentLeft - vpRect.left) / safeScale - pan.x;
+    const unshiftedRight = (contentRight - vpRect.left) / safeScale - pan.x;
+
+    const padX = 8;
+    const padTop = 8;
+    const padBot = 6;
+
+    const maxPanX = Math.max(0, padX - unshiftedLeft);
+    const minPanX = Math.min(0, vpW - padX - unshiftedRight);
+    const maxPanY = Math.max(0, padTop - unshiftedTop);
+    const minPanY = Math.min(0, vpH - padBot - unshiftedBottom);
+
+    let nextX = Math.min(maxPanX, Math.max(minPanX, pan.x));
+    let nextY = Math.min(maxPanY, Math.max(minPanY, pan.y));
 
     if (!manualPanRef.current) {
       const cur = cursorRef.current;
-      if (cur) {
+      // Horizontal follow: keep cursor visible, pull back to 0 if full expr fits
+      if (minPanX === 0 && maxPanX === 0) {
+        nextX = 0;
+      } else if (cur) {
         const curRect = cur.getBoundingClientRect();
-        const padX = 8 * safeScale;
-        const padY = 8 * safeScale;
-
-        if (curRect.right > vpRect.right - padX) {
-          nextX -= (curRect.right - (vpRect.right - padX)) / safeScale;
-        } else if (curRect.left < vpRect.left + padX) {
-          nextX += (vpRect.left + padX - curRect.left) / safeScale;
+        const curLeftU = (curRect.left - vpRect.left) / safeScale - pan.x;
+        const curRightU = (curRect.right - vpRect.left) / safeScale - pan.x;
+        if (curRightU + nextX > vpW - padX) {
+          nextX = vpW - padX - curRightU;
+        } else if (curLeftU + nextX < padX) {
+          nextX = padX - curLeftU;
         }
+        nextX = Math.min(maxPanX, Math.max(minPanX, nextX));
+      }
 
-        if (curRect.top < vpRect.top + padY) {
-          // Cursor above top edge -> pull expression DOWN (increase panY)
-          nextY += (vpRect.top + padY - curRect.top) / safeScale;
-        } else if (curRect.bottom > vpRect.bottom - padY) {
-          // Cursor below bottom edge -> pull expression UP (decrease panY)
-          nextY -= (curRect.bottom - (vpRect.bottom - padY)) / safeScale;
+      // Vertical follow: push expression DOWN (positive panY) when superscripts rise past top edge
+      if (maxPanY > 0 && minPanY === 0) {
+        nextY = maxPanY;
+      } else if (minPanY < 0 && maxPanY === 0) {
+        nextY = minPanY;
+      } else if (maxPanY > 0 && minPanY < 0) {
+        if (cur) {
+          const curRect = cur.getBoundingClientRect();
+          const curTopU = (curRect.top - vpRect.top) / safeScale - pan.y;
+          const curBottomU = (curRect.bottom - vpRect.top) / safeScale - pan.y;
+          if (curTopU + nextY < padTop) {
+            nextY = padTop - curTopU;
+          } else if (curBottomU + nextY > vpH - padBot) {
+            nextY = vpH - padBot - curBottomU;
+          }
+          nextY = Math.min(maxPanY, Math.max(minPanY, nextY));
         }
-
-        nextX = Math.min(0, Math.max(minPanX, nextX));
-        nextY = Math.min(0, Math.max(minPanY, nextY));
+      } else {
+        nextY = 0;
       }
     }
     manualPanRef.current = false;
 
-    if (Math.abs(nextX - pan.x) > 0.5 || Math.abs(nextY - pan.y) > 0.5) {
-      setPan({ x: Math.round(nextX), y: Math.round(nextY) });
+    const rX = Math.round(nextX);
+    const rY = Math.round(nextY);
+    if (Math.abs(rX - pan.x) > 0.5 || Math.abs(rY - pan.y) > 0.5) {
+      setPan({ x: rX, y: rY });
     }
 
     const nextArrows = {
-      up: nextY < -1,
-      down: nextY > minPanY + 1,
-      left: nextX < -1,
-      right: nextX > minPanX + 1,
+      up: rY < maxPanY - 1,
+      down: rY > minPanY + 1,
+      left: rX < maxPanX - 1,
+      right: rX > minPanX + 1,
     };
     setLcdArrows((prev) =>
       prev.up === nextArrows.up &&
@@ -1110,6 +1153,21 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     [ast, clearModifiers, cursor, getWorkingAst, insertText, mode]
   );
 
+  const insertAstPower = useCallback(() => {
+    if (mode === 'OFF') return;
+    clearModifiers();
+    setErrorText(null);
+    if (mode !== 'CALC' && mode !== 'COMPLEX') {
+      insertText('^', false);
+      return;
+    }
+    setUndoSnapshot({ ast: cloneAst(ast), cursor });
+    const { baseAst, baseCursor } = getWorkingAst(false);
+    const edited = insertPowerAtCursor(baseAst, baseCursor);
+    setAst(edited.root);
+    setCursor(edited.cursor);
+  }, [ast, clearModifiers, cursor, getWorkingAst, insertText, mode]);
+
   const insertAstPrefilledPower = useCallback(
     (exp: string) => {
       if (mode === 'OFF') return;
@@ -1164,6 +1222,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
 
   const handleEvaluate = useCallback(() => {
     if (mode === 'OFF') return;
+    const approxOnly = shift;
     clearModifiers();
     setErrorText(null);
     setToastLine(null);
@@ -1529,16 +1588,82 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       return;
     }
 
+    // Authentic Pol(x,y) and Rec(r,θ): store both results in vars x and y
+    const polRecMatch = source.match(/^(Pol|Rec)\((.+)\)$/i);
+    if (polRecMatch) {
+      const fnName = polRecMatch[1].toLowerCase();
+      const inner = polRecMatch[2];
+      // Split at top-level comma
+      let depth = 0;
+      let commaIdx = -1;
+      for (let i = 0; i < inner.length; i += 1) {
+        const ch = inner[i];
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth -= 1;
+        else if (ch === ',' && depth === 0) { commaIdx = i; break; }
+      }
+      if (commaIdx !== -1) {
+        const aExpr = inner.slice(0, commaIdx).trim();
+        const bExpr = inner.slice(commaIdx + 1).trim();
+        const rA = evaluateExpression(aExpr, { angleUnit, ans, preAns, memory, vars });
+        const rB = evaluateExpression(bExpr, { angleUnit, ans, preAns, memory, vars });
+        if (rA.ok && rB.ok && rA.value !== undefined && rB.value !== undefined) {
+          if (fnName === 'pol') {
+            const r = cleanNumber(Math.hypot(rA.value, rB.value));
+            const thetaRad = Math.atan2(rB.value, rA.value);
+            const theta = cleanNumber(
+              angleUnit === 'DEG' ? (thetaRad * 180) / Math.PI : angleUnit === 'GRAD' ? (thetaRad * 200) / Math.PI : thetaRad
+            );
+            const outText = `r=${formatCalcNumber(r)}, θ=${formatCalcNumber(theta)}`;
+            setVars((prev) => ({ ...prev, x: r, y: theta }));
+            setPreAns(ans);
+            setAns(r);
+            setLastValue(r);
+            setResultText(outText);
+            setLastExactText(null);
+            setDisplayFmt('DEC');
+            setToastLine('x←r, y←θ');
+            setHistory((h) => [...h.slice(-24), { expr: displaySrc, result: outText, value: r }]);
+            setHistoryIdx(-1);
+            setJustEvaluated(true);
+            return;
+          } else {
+            const rad =
+              angleUnit === 'DEG' ? (rB.value * Math.PI) / 180 : angleUnit === 'GRAD' ? (rB.value * Math.PI) / 200 : rB.value;
+            const rx = cleanNumber(rA.value * Math.cos(rad));
+            const ry = cleanNumber(rA.value * Math.sin(rad));
+            const outText = `X=${formatCalcNumber(rx)}, Y=${formatCalcNumber(ry)}`;
+            setVars((prev) => ({ ...prev, x: rx, y: ry }));
+            setPreAns(ans);
+            setAns(rx);
+            setLastValue(rx);
+            setResultText(outText);
+            setLastExactText(null);
+            setDisplayFmt('DEC');
+            setToastLine('x←X, y←Y');
+            setHistory((h) => [...h.slice(-24), { expr: displaySrc, result: outText, value: rx }]);
+            setHistoryIdx(-1);
+            setJustEvaluated(true);
+            return;
+          }
+        }
+        setErrorText('Math ERROR');
+        return;
+      }
+    }
+
     const res = evaluateExpression(source, { angleUnit, ans, preAns, memory, vars });
     if (res.ok && res.value !== undefined) {
       const def = formatDefaultExact(res.value);
+      const shownText = approxOnly ? formatCalcNumber(res.value) : def.text;
+      const shownFmt: DisplayFormat = approxOnly ? 'DEC' : def.fmt;
       setPreAns(ans);
       setAns(res.value);
       setLastValue(res.value);
-      setResultText(def.text);
+      setResultText(shownText);
       setLastExactText(def.exact);
-      setDisplayFmt(def.fmt);
-      setHistory((h) => [...h.slice(-24), { expr: displaySrc, result: def.text, value: res.value! }]);
+      setDisplayFmt(shownFmt);
+      setHistory((h) => [...h.slice(-24), { expr: displaySrc, result: shownText, value: res.value! }]);
       setHistoryIdx(-1);
       setJustEvaluated(true);
     } else {
@@ -1596,6 +1721,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     sheetCursor,
     sheetEditBuf,
     sheetEditing,
+    shift,
     solveEqnFromCells,
     statCursor,
     statEditBuf,
@@ -1757,7 +1883,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     if (stoPending) { storeIntoVar('y'); return; }
     if (alpha) { insertText('y', true); return; }
 
-    // Support S⇔D inside Equation result pages too!
+    // Support 3-state S⇔D inside Equation result pages too: frac -> repeat -> dec -> frac
     if (mode === 'EQN' && eqnStep === 'RESULT') {
       const page = eqnPages[eqnPageIdx];
       if (!page || page.numeric === undefined) return;
@@ -1765,9 +1891,15 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       setEqnPages((prev) =>
         prev.map((p, i) => {
           if (i !== eqnPageIdx) return p;
+          if (/^-?\d+\/\d+$/.test(p.value)) {
+            const rep = toRepeatingDecimalString(p.value);
+            return { ...p, value: rep ?? formatCalcNumber(num) };
+          }
+          if (/^-?\d*\.\d*\(\d+\)$/.test(p.value)) {
+            return { ...p, value: formatCalcNumber(num) };
+          }
           const frac = toFractionString(num);
-          if (frac && !p.value.includes('/')) return { ...p, value: frac };
-          return { ...p, value: formatCalcNumber(num) };
+          return { ...p, value: frac ?? formatCalcNumber(num) };
         })
       );
       return;
@@ -1792,7 +1924,25 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       if (mixed) { setDisplayFmt('MIXED'); setResultText(mixed); }
       return;
     }
+
+    // Authentic 3-state Casio fx-580VN X S⇔D cycle for rational numbers:
+    // State 1 (FRAC / MIXED) -> State 2 (REPEAT if repeating decimal, else DEC)
+    // State 2 (REPEAT)       -> State 3 (DEC 10 sig figs)
+    // State 3 (DEC)          -> State 1 (FRAC / exact)
     if (displayFmt === 'FRAC' || displayFmt === 'MIXED') {
+      const frac = lastExactText ?? toFractionString(lastValue, 1000);
+      if (frac && /^-?\d+\/\d+$/.test(frac)) {
+        const rep = toRepeatingDecimalString(frac);
+        if (rep) {
+          setLastExactText(frac);
+          setDisplayFmt('REPEAT');
+          setResultText(rep);
+          return;
+        }
+      }
+      setDisplayFmt('DEC');
+      setResultText(formatCalcNumber(lastValue));
+    } else if (displayFmt === 'REPEAT') {
       setDisplayFmt('DEC');
       setResultText(formatCalcNumber(lastValue));
     } else {
@@ -1837,6 +1987,15 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
   const handleDpad = useCallback(
     (dir: 'up' | 'down' | 'left' | 'right') => {
       if (mode === 'OFF') return;
+
+      // Authentic Casio [◄][►] : Sửa exits Math ERROR / Syntax ERROR back to editing
+      if (errorText && (mode === 'CALC' || mode === 'COMPLEX')) {
+        if (dir === 'left' || dir === 'right') {
+          setErrorText(null);
+          setJustEvaluated(false);
+        }
+        return;
+      }
 
       if (mode === 'MENU') {
         setMenuIndex((idx) => {
@@ -1988,16 +2147,29 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
         return;
       }
 
-      // Manual vertical viewport pan when expression exceeds LCD height
+      // Manual vertical viewport pan when expression exceeds LCD height (supports positive panY for tall exponents)
       if (lcdViewportRef.current && exprInnerRef.current && (mode === 'CALC' || mode === 'COMPLEX')) {
         const safeScale = scale || 1;
-        const vpH = lcdViewportRef.current.getBoundingClientRect().height / safeScale;
-        const innerH = exprInnerRef.current.getBoundingClientRect().height / safeScale;
-        const minPanY = Math.min(0, vpH - innerH - 4);
-        if (minPanY < -1) {
-          if (dir === 'up' && pan.y < -1) {
+        const vpRect = lcdViewportRef.current.getBoundingClientRect();
+        const inner = exprInnerRef.current;
+        const innerRect = inner.getBoundingClientRect();
+        let cTop = innerRect.top;
+        let cBottom = innerRect.bottom;
+        inner.querySelectorAll('sup, [data-power-exp="true"], .lcd-cursor').forEach((el) => {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) return;
+          if (r.top < cTop) cTop = r.top;
+          if (r.bottom > cBottom) cBottom = r.bottom;
+        });
+        const vpH = vpRect.height / safeScale;
+        const uTop = (cTop - vpRect.top) / safeScale - pan.y;
+        const uBottom = (cBottom - vpRect.top) / safeScale - pan.y;
+        const maxPanY = Math.max(0, 8 - uTop);
+        const minPanY = Math.min(0, vpH - 6 - uBottom);
+        if (maxPanY - minPanY > 1) {
+          if (dir === 'up' && pan.y < maxPanY - 1) {
             manualPanRef.current = true;
-            setPan((p) => ({ ...p, y: Math.min(0, p.y + 16) }));
+            setPan((p) => ({ ...p, y: Math.min(maxPanY, p.y + 16) }));
             return;
           }
           if (dir === 'down' && pan.y > minPanY + 1) {
@@ -2050,6 +2222,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       eqnPages.length,
       eqnStep,
       eqnType,
+      errorText,
       history,
       historyIdx,
       ineqStep,
@@ -2081,7 +2254,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       if (k === '-') { e.preventDefault(); insertText('−', false); return; }
       if (k === '*') { e.preventDefault(); insertText('×', false); return; }
       if (k === '/') { e.preventDefault(); insertAstFraction(); return; }
-      if (k === '^') { e.preventDefault(); insertAstContainer('power', false); return; }
+      if (k === '^') { e.preventDefault(); insertAstPower(); return; }
       if (k === '(' || k === ')' || k === ',' || k === ':') {
         e.preventDefault();
         insertText(k, k === '(');
@@ -2103,7 +2276,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleClearAC, handleDelete, handleDpad, handleEvaluate, insertAstContainer, insertAstFraction, insertText, minimized, mode, open]);
+  }, [handleClearAC, handleDelete, handleDpad, handleEvaluate, insertAstFraction, insertAstPower, insertText, minimized, mode, open]);
 
   // Dragging
   const onPointerDownHeader = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -2229,14 +2402,17 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
 
     if (mode === 'MENU') {
       const current = MENU_ITEMS[menuIndex];
+      const fullTitle = `${current.key}:${current.label}`;
+      const titleSizeCls =
+        fullTitle.length > 18
+          ? 'text-[13px] tracking-[-0.03em]'
+          : fullTitle.length > 14
+            ? 'text-[15px] tracking-[-0.025em]'
+            : 'text-[17px] tracking-[-0.02em]';
       return (
-        <div className="flex flex-col h-full justify-between px-[6px] pt-[1px] pb-[3px]">
-          {/* Title AT TOP of LCD per strict spec */}
-          <div className="text-[11.5px] font-mono font-bold leading-none text-[#141c13] tracking-[-0.02em] pb-[2px] flex items-center justify-between">
-            <span>{current.key}:{current.label}</span>
-          </div>
-          {/* 3 rows × 4 columns monochrome icon grid */}
-          <div className="grid grid-cols-4 gap-x-[4px] gap-y-[3px] flex-1 items-center">
+        <div className="flex flex-col h-full justify-between px-[5px] pt-[2px] pb-[2px] overflow-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {/* 3 rows × 4 columns bold monochrome icon grid directly under status bar */}
+          <div className="grid grid-cols-4 gap-x-[4px] gap-y-[2px] items-center">
             {MENU_ITEMS.map((item, idx) => {
               const active = idx === menuIndex;
               return (
@@ -2249,13 +2425,13 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                   role="button"
                   tabIndex={-1}
                   title={`${item.key}:${item.label}`}
-                  className={`relative h-[24px] flex items-center justify-center cursor-pointer transition-colors ${
+                  className={`relative h-[22px] flex items-center justify-center pr-[7px] cursor-pointer transition-colors ${
                     active
                       ? 'bg-[#141c13] text-[#c4d0bb]'
                       : 'bg-transparent text-[#141c13] border border-[#141c13]/25'
                   }`}
                 >
-                  <div className="scale-[0.82] origin-center flex items-center justify-center">
+                  <div className="flex items-center justify-center">
                     <ClassWizMenuIcon kind={item.icon} />
                   </div>
                   <span
@@ -2269,16 +2445,45 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
               );
             })}
           </div>
+          {/* Bold left-aligned Vietnamese title AT BOTTOM of LCD (fx-580VN X layout) */}
+          <div
+            className={`${titleSizeCls} font-mono font-bold leading-[1.08] text-[#141c13] pt-[1px] whitespace-nowrap overflow-hidden`}
+          >
+            {fullTitle}
+          </div>
         </div>
       );
     }
 
     if (mode === 'CALC' || mode === 'COMPLEX') {
+      if (errorText) {
+        return (
+          <div className="flex flex-col justify-between h-full px-[10px] pt-[10px] pb-[10px] font-mono text-[#141c13] overflow-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="text-[19px] font-bold leading-none tracking-[-0.02em]">
+              {errorText}
+            </div>
+            <div className="flex flex-col gap-[4px] text-[12px] font-bold leading-none">
+              <span>[AC] : Thoát</span>
+              <span>[◄][►] : Sửa</span>
+            </div>
+          </div>
+        );
+      }
+
+      const isFracResult =
+        resultText !== null &&
+        (/^(-?)(\d+)\/(\d+)$/.test(resultText) ||
+          /^(-?)(\d*)√(\d+)\/(\d+)$/.test(resultText) ||
+          /^(-?)(\d+)\s+(\d+)\/(\d+)$/.test(resultText));
+
+      const isMultiPairResult =
+        resultText !== null && (resultText.includes('θ=') || resultText.includes('Y='));
+
       return (
-        <div className="flex flex-col justify-between h-full px-[7px] pt-[3px] pb-[4px]">
+        <div className="flex flex-col justify-between h-full px-[7px] pt-[2px] overflow-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <div
             ref={lcdViewportRef}
-            className="relative min-h-[38px] max-h-[60px] h-[58px] overflow-hidden flex items-start"
+            className="relative flex-1 min-h-[44px] overflow-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden flex items-start"
           >
             <div
               ref={exprInnerRef}
@@ -2293,15 +2498,23 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
               />
             </div>
           </div>
-          <div className="flex items-end justify-between gap-2 min-h-[28px]">
+          <div className="flex items-end justify-between gap-2 pb-[6px] shrink-0 overflow-hidden">
             <span className="text-[9.5px] font-mono text-[#141c13]/80 leading-none truncate">
               {toastLine ?? ''}
             </span>
-            <div className="text-right leading-none max-w-[235px] overflow-hidden">
-              {errorText ? (
-                <span className="font-mono text-[13px] font-bold text-[#141c13]">{errorText}</span>
-              ) : resultText !== null ? (
-                <div className={displayFmt === 'FACT' ? 'text-[16px]' : 'text-[22px]'}>
+            <div className="text-right leading-none max-w-[248px] overflow-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {resultText !== null ? (
+                <div
+                  className={
+                    displayFmt === 'FACT'
+                      ? 'text-[17px] font-bold'
+                      : isMultiPairResult
+                        ? 'text-[14px] font-bold leading-none whitespace-nowrap'
+                        : isFracResult
+                          ? 'text-[20px] font-bold leading-none'
+                          : 'text-[28px] font-bold leading-none'
+                  }
+                >
                   <NaturalMathResult text={resultText} />
                 </div>
               ) : null}
@@ -2431,10 +2644,19 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
       }
       // RESULT page — single value per screen, ▲▼ flips pages
       const page = eqnPages[eqnPageIdx];
+      const eqnIsFrac =
+        !!page &&
+        (/^(-?)(\d+)\/(\d+)$/.test(page.value) ||
+          /^(-?)(\d*)√(\d+)\/(\d+)$/.test(page.value) ||
+          /^(-?)(\d+)\s+(\d+)\/(\d+)$/.test(page.value));
       return (
-        <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13]">
-          <div className="text-[13px] font-bold leading-none">{page?.label ?? ''}</div>
-          <div className="text-right text-[23px] font-bold leading-none tabular-nums overflow-x-auto">
+        <div className="px-[8px] pt-[6px] pb-[6px] flex flex-col justify-between h-full font-mono text-[#141c13] overflow-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="text-[14px] font-bold leading-none">{page?.label ?? ''}</div>
+          <div
+            className={`text-right font-bold leading-none tabular-nums overflow-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+              eqnIsFrac ? 'text-[20px]' : 'text-[28px]'
+            }`}
+          >
             {page ? <NaturalMathResult text={page.value} /> : ''}
           </div>
         </div>
@@ -2994,18 +3216,20 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 )}
 
                 {/* LCD Main Area */}
-                <div className="flex-1 min-h-0 overflow-hidden">{renderLcdBody()}</div>
+                <div className="flex-1 min-h-0 overflow-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {renderLcdBody()}
+                </div>
               </div>
             </div>
 
-            {/* Authentic Single-Row Navigation Cluster: [SHIFT ALPHA] [▲▼◄►] [MENU/SETUP ON] */}
-            <div className="grid grid-cols-[1fr_auto_1fr] items-start gap-[8px] mt-[10px] mb-[4px]">
-              {/* Left Pair: SHIFT and ALPHA side-by-side on ONE horizontal row */}
-              <div className="flex flex-row items-center justify-center gap-[14px] pt-[6px]">
+            {/* Authentic Single-Row Navigation Cluster: [SHIFT ALPHA] [4-petal curved D-pad] [MENU/SETUP ON] */}
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-[6px] mt-[8px] mb-[4px]">
+              {/* Left Pair: round 3D metallic SHIFT and ALPHA side-by-side */}
+              <div className="flex flex-row items-center justify-center gap-[14px]">
                 <SilverPillButton
                   legend={<span className="text-[#e0a82e]">SHIFT</span>}
                   active={shift}
-                  activeRing="ring-[#e0a82e]/70"
+                  activeRing="ring-[#e0a82e]/80"
                   ariaLabel="SHIFT"
                   onClick={() => {
                     if (mode === 'OFF') return;
@@ -3017,7 +3241,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 <SilverPillButton
                   legend={<span className="text-[#e85370]">ALPHA</span>}
                   active={alpha}
-                  activeRing="ring-[#e85370]/70"
+                  activeRing="ring-[#e85370]/80"
                   ariaLabel="ALPHA"
                   onClick={() => {
                     if (mode === 'OFF') return;
@@ -3028,28 +3252,16 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 />
               </div>
 
-              {/* Center Column: Tight compact 4-arrow cross (+) */}
-              <div className="grid grid-cols-3 grid-rows-3 place-items-center gap-[1.5px]">
-                <div />
-                <ArrowNavButton dir="up" label="▲" ariaLabel="Lên" onClick={() => handleDpad('up')} />
-                <div />
-                <ArrowNavButton dir="left" label="◄" ariaLabel="Trái" onClick={() => handleDpad('left')} />
-                <div className="w-[8px] h-[8px] rounded-full bg-[#181b1f] border border-white/10" aria-hidden="true" />
-                <ArrowNavButton dir="right" label="►" ariaLabel="Phải" onClick={() => handleDpad('right')} />
-                <div />
-                <ArrowNavButton dir="down" label="▼" ariaLabel="Xuống" onClick={() => handleDpad('down')} />
-                <div />
-              </div>
+              {/* Center: Authentic 4-petal curved trapezoid/shield D-pad */}
+              <CurvedDpad onPress={handleDpad} />
 
-              {/* Right Pair: MENU (with yellow SETUP beside it) and ON side-by-side on ONE horizontal row */}
-              <div className="flex flex-row items-center justify-center gap-[18px] pt-[6px]">
+              {/* Right Pair: round 3D metallic MENU/SETUP clearly separated from ON */}
+              <div className="flex flex-row items-center justify-center gap-[22px]">
                 <SilverPillButton
                   legend={
-                    <span className="relative inline-flex items-center justify-center">
+                    <span className="inline-flex items-baseline gap-[2px]">
                       <span className="text-[#f1f5f9]">MENU</span>
-                      <span className="absolute left-full ml-[2px] text-[6px] text-[#e0a82e] whitespace-nowrap">
-                        SETUP
-                      </span>
+                      <span className="text-[6px] text-[#e0a82e]">SETUP</span>
                     </span>
                   }
                   ariaLabel="MENU / SETUP"
@@ -3103,6 +3315,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
               <div className="grid grid-cols-6 gap-[5px] items-end">
                 <SciKey
                   label="OPTN"
+                  compactLabel
                   shiftLabel="QR"
                   shiftActive={shift}
                   onClick={() => {
@@ -3114,6 +3327,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 />
                 <SciKey
                   label="CALC"
+                  compactLabel
                   shiftLabel="SOLVE"
                   alphaLabel="="
                   shiftActive={shift}
@@ -3143,6 +3357,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                   label={<KeyIntegral />}
                   shiftLabel="d/dx"
                   alphaLabel=":"
+                  legendLarge
                   shiftActive={shift}
                   alphaActive={alpha}
                   onClick={() => {
@@ -3153,9 +3368,21 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                   }}
                 />
                 <SciKey
-                  label={<span className="font-serif italic text-[14px] leading-none">x</span>}
+                  label={
+                    <span
+                      style={{
+                        fontFamily: "'Times New Roman', serif",
+                        fontStyle: 'italic',
+                        fontSize: '18px',
+                        fontWeight: 'bold',
+                      }}
+                    >
+                      x
+                    </span>
+                  }
                   shiftLabel="∑("
                   alphaLabel="∏("
+                  legendLarge
                   shiftActive={shift}
                   alphaActive={alpha}
                   onClick={() => {
@@ -3166,7 +3393,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 />
               </div>
 
-              {/* Row 2: □/□ | √□ | x² | x^□ | log_□□ | ln */}
+              {/* Row 2: □/□ | √□ | x² (DEC) | x^□ (HEX) | log_□□ (BIN) | ln (OCT) */}
               <div className="grid grid-cols-6 gap-[5px] items-end">
                 <SciKey
                   label={<KeyFraction />}
@@ -3185,12 +3412,13 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 />
                 <SciKey
                   label={
-                    <span className="font-serif text-[12px] leading-none">
+                    <span className="font-serif text-[15px] leading-none font-bold">
                       <span className="italic">x</span>
-                      <sup className="text-[8px]">2</sup>
+                      <sup className="text-[10px]">2</sup>
                     </span>
                   }
                   shiftLabel="x³"
+                  blueLabel="DEC"
                   shiftActive={shift}
                   onClick={() => {
                     if (mode === 'BASE') { setBaseMode('DEC'); setBaseResult(null); return; }
@@ -3200,16 +3428,18 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 <SciKey
                   label={<KeyPowerBox />}
                   shiftLabel={<LegendNthRootBox />}
+                  blueLabel="HEX"
                   shiftActive={shift}
                   onClick={() => {
                     if (mode === 'BASE') { setBaseMode('HEX'); setBaseResult(null); return; }
                     if (shift) insertAstContainer('nthRoot', true);
-                    else insertAstContainer('power', false);
+                    else insertAstPower();
                   }}
                 />
                 <SciKey
                   label={<KeyLogBase />}
                   shiftLabel={<LegendPower10Box />}
+                  blueLabel="BIN"
                   shiftActive={shift}
                   onClick={() => {
                     if (mode === 'BASE') { setBaseMode('BIN'); setBaseResult(null); return; }
@@ -3220,6 +3450,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 <SciKey
                   label="ln"
                   shiftLabel={<LegendPowerEBox />}
+                  blueLabel="OCT"
                   shiftActive={shift}
                   onClick={() => {
                     if (mode === 'BASE') { setBaseMode('OCT'); setBaseResult(null); return; }
@@ -3245,6 +3476,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 />
                 <SciKey
                   label={`° ' "`}
+                  compactLabel
                   shiftLabel="FACT"
                   alphaLabel="B"
                   shiftActive={shift}
@@ -3254,9 +3486,9 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 />
                 <SciKey
                   label={
-                    <span className="font-serif text-[11.5px] leading-none">
+                    <span className="font-serif text-[14.5px] leading-none font-bold">
                       <span className="italic">x</span>
-                      <sup className="text-[7.5px]">−1</sup>
+                      <sup className="text-[9.5px]">−1</sup>
                     </span>
                   }
                   shiftLabel="x!"
@@ -3309,6 +3541,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
               <div className="grid grid-cols-6 gap-[5px] items-end">
                 <SciKey
                   label="STO"
+                  compactLabel
                   shiftLabel="RECALL"
                   shiftActive={shift}
                   onClick={() => {
@@ -3327,6 +3560,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 />
                 <SciKey
                   label="ENG"
+                  compactLabel
                   shiftLabel="←"
                   alphaLabel="i"
                   alphaPurple
@@ -3369,6 +3603,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 />
                 <SciKey
                   label="S⇔D"
+                  compactLabel
                   shiftLabel="a b/c⇔d/c"
                   alphaLabel="y"
                   shiftActive={shift}
@@ -3378,6 +3613,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 />
                 <SciKey
                   label="M+"
+                  compactLabel
                   shiftLabel="M−"
                   alphaLabel="M"
                   shiftActive={shift}
@@ -3524,8 +3760,8 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
               />
               <NumKey
                 label={
-                  <span className="text-[12px] tracking-tight font-semibold">
-                    ×10<sup className="text-[8.5px]">x</sup>
+                  <span className="text-[14px] tracking-tight font-bold">
+                    ×10<sup className="text-[9.5px]">x</sup>
                   </span>
                 }
                 shiftLabel="π"
@@ -3537,7 +3773,7 @@ export function ScientificCalculator({ open, onClose }: ScientificCalculatorProp
                 }
               />
               <NumKey
-                label={<span className="text-[13px] font-semibold tracking-tight">Ans</span>}
+                label={<span className="text-[15px] font-bold tracking-[-0.03em]">Ans</span>}
                 shiftLabel="%"
                 alphaLabel="PreAns"
                 shiftActive={shift}
@@ -3575,30 +3811,123 @@ function PixelBadge({ label, active, wide = false }: { label: string; active: bo
   );
 }
 
-function ArrowNavButton({
-  label,
-  ariaLabel,
-  onClick,
+function CurvedDpad({
+  onPress,
 }: {
-  dir: 'up' | 'down' | 'left' | 'right';
-  label: string;
-  ariaLabel: string;
-  onClick: () => void;
+  onPress: (dir: 'up' | 'down' | 'left' | 'right') => void;
 }) {
+  const [hoverDir, setHoverDir] = useState<'up' | 'down' | 'left' | 'right' | null>(null);
+  const stop = (e: React.PointerEvent) => e.stopPropagation();
+
+  const fillFor = (dir: 'up' | 'down' | 'left' | 'right') =>
+    hoverDir === dir ? 'url(#cwDpadHover)' : 'url(#cwDpadMetal)';
+
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={ariaLabel}
-      className="w-[24px] h-[18px] rounded-[4px] flex items-center justify-center text-[8.5px] font-bold text-[#e5e7eb] hover:text-[#e0a82e] active:translate-y-[1px] transition-transform cursor-pointer touch-manipulation select-none"
-      style={{
-        background: 'linear-gradient(180deg, #4b525c 0%, #2c3138 60%, #1d2024 100%)',
-        border: '1px solid rgba(255,255,255,0.18)',
-        boxShadow: '0 2px 0 #0a0b0d, inset 0 1px 0 rgba(255,255,255,0.16)',
-      }}
+    <div
+      className="relative w-[76px] h-[54px] flex items-center justify-center select-none shrink-0"
+      onPointerDown={stop}
     >
-      <span className="pointer-events-none leading-none">{label}</span>
-    </button>
+      <svg viewBox="0 0 100 72" className="w-full h-full drop-shadow-[0_2px_3px_rgba(0,0,0,0.85)]">
+        <defs>
+          <linearGradient id="cwDpadMetal" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="#9ca3af" />
+            <stop offset="28%" stopColor="#5b626d" />
+            <stop offset="68%" stopColor="#2e333a" />
+            <stop offset="100%" stopColor="#1b1f24" />
+          </linearGradient>
+          <linearGradient id="cwDpadHover" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stopColor="#d1d5db" />
+            <stop offset="35%" stopColor="#7b8390" />
+            <stop offset="100%" stopColor="#373d46" />
+          </linearGradient>
+          <radialGradient id="cwDpadWell" cx="50%" cy="40%" r="60%">
+            <stop offset="0%" stopColor="#0f1114" />
+            <stop offset="100%" stopColor="#1d2126" />
+          </radialGradient>
+        </defs>
+
+        {/* Outer dark recessed bezel cavity */}
+        <path
+          d="M50 2 C63 2 92 22 92 36 C92 50 63 70 50 70 C37 70 8 50 8 36 C8 22 37 2 50 2 Z"
+          fill="#101215"
+          stroke="rgba(255,255,255,0.12)"
+          strokeWidth="1"
+        />
+
+        {/* TOP petal (▲) */}
+        <path
+          d="M32 13 Q50 3 68 13 L60 27 Q50 21 40 27 Z"
+          fill={fillFor('up')}
+          stroke="#111316"
+          strokeWidth="1.2"
+          strokeLinejoin="round"
+          className="cursor-pointer touch-manipulation"
+          role="button"
+          aria-label="Lên"
+          onPointerDown={stop}
+          onPointerEnter={() => setHoverDir('up')}
+          onPointerLeave={() => setHoverDir(null)}
+          onClick={() => onPress('up')}
+        />
+
+        {/* BOTTOM petal (▼) */}
+        <path
+          d="M40 45 Q50 51 60 45 L68 59 Q50 69 32 59 Z"
+          fill={fillFor('down')}
+          stroke="#111316"
+          strokeWidth="1.2"
+          strokeLinejoin="round"
+          className="cursor-pointer touch-manipulation"
+          role="button"
+          aria-label="Xuống"
+          onPointerDown={stop}
+          onPointerEnter={() => setHoverDir('down')}
+          onPointerLeave={() => setHoverDir(null)}
+          onClick={() => onPress('down')}
+        />
+
+        {/* LEFT petal (◄) */}
+        <path
+          d="M27 17 L36 30 Q32 36 36 42 L27 55 Q11 45 11 36 Q11 27 27 17 Z"
+          fill={fillFor('left')}
+          stroke="#111316"
+          strokeWidth="1.2"
+          strokeLinejoin="round"
+          className="cursor-pointer touch-manipulation"
+          role="button"
+          aria-label="Trái"
+          onPointerDown={stop}
+          onPointerEnter={() => setHoverDir('left')}
+          onPointerLeave={() => setHoverDir(null)}
+          onClick={() => onPress('left')}
+        />
+
+        {/* RIGHT petal (►) */}
+        <path
+          d="M73 17 Q89 27 89 36 Q89 45 73 55 L64 42 Q68 36 64 30 Z"
+          fill={fillFor('right')}
+          stroke="#111316"
+          strokeWidth="1.2"
+          strokeLinejoin="round"
+          className="cursor-pointer touch-manipulation"
+          role="button"
+          aria-label="Phải"
+          onPointerDown={stop}
+          onPointerEnter={() => setHoverDir('right')}
+          onPointerLeave={() => setHoverDir(null)}
+          onClick={() => onPress('right')}
+        />
+
+        {/* Dark oval center recess */}
+        <ellipse cx="50" cy="36" rx="13.5" ry="10.5" fill="url(#cwDpadWell)" />
+
+        {/* Subtle crisp arrow glyphs (non-interactive) */}
+        <polygon points="50,10 46.2,17 53.8,17" fill={hoverDir === 'up' ? '#e0a82e' : '#e5e7eb'} className="pointer-events-none" />
+        <polygon points="50,62 46.2,55 53.8,55" fill={hoverDir === 'down' ? '#e0a82e' : '#e5e7eb'} className="pointer-events-none" />
+        <polygon points="18,36 25,32.2 25,39.8" fill={hoverDir === 'left' ? '#e0a82e' : '#e5e7eb'} className="pointer-events-none" />
+        <polygon points="82,36 75,32.2 75,39.8" fill={hoverDir === 'right' ? '#e0a82e' : '#e5e7eb'} className="pointer-events-none" />
+      </svg>
+    </div>
   );
 }
 
@@ -3616,24 +3945,26 @@ function SilverPillButton({
   onClick: () => void;
 }) {
   return (
-    <div className="flex flex-col items-center gap-[2px] select-none">
+    <div className="flex flex-col items-center gap-[3px] select-none">
       <div className="text-[7px] font-bold tracking-[0.04em] leading-none whitespace-nowrap pointer-events-none">
         {legend}
       </div>
       <button
         type="button"
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={onClick}
         aria-label={ariaLabel}
         aria-pressed={active}
-        className={`w-[30px] h-[16px] rounded-full cursor-pointer transition-transform active:translate-y-[1px] touch-manipulation select-none ${
+        className={`w-[26px] h-[26px] rounded-full cursor-pointer transition-transform active:translate-y-[1px] active:scale-[0.96] touch-manipulation select-none ${
           active ? `ring-2 ${activeRing}` : ''
         }`}
         style={{
           background: active
-            ? 'linear-gradient(180deg, #f8fafc 0%, #cbd5e1 100%)'
-            : 'linear-gradient(180deg, #f1f5f9 0%, #cbd5e1 48%, #94a3b8 100%)',
-          border: '1px solid rgba(255,255,255,0.65)',
-          boxShadow: '0 2px 3px rgba(0,0,0,0.65), inset 0 1px 1px rgba(255,255,255,0.9)',
+            ? 'radial-gradient(circle at 32% 28%, #ffffff 0%, #e2e8f0 42%, #94a3b8 85%, #64748b 100%)'
+            : 'radial-gradient(circle at 32% 28%, #f8fafc 0%, #cbd5e1 44%, #828e9e 82%, #475569 100%)',
+          border: '1px solid rgba(255,255,255,0.68)',
+          boxShadow:
+            '0 2px 3px rgba(0,0,0,0.75), 0 0 0 1px rgba(0,0,0,0.45), inset 0 1px 1.5px rgba(255,255,255,0.9)',
         }}
       />
     </div>
@@ -3644,6 +3975,9 @@ function SciKey({
   label,
   shiftLabel,
   alphaLabel,
+  blueLabel,
+  legendLarge = false,
+  compactLabel = false,
   shiftPurple = false,
   alphaPurple = false,
   shiftActive = false,
@@ -3654,6 +3988,9 @@ function SciKey({
   label: ReactNode;
   shiftLabel?: ReactNode;
   alphaLabel?: string;
+  blueLabel?: string;
+  legendLarge?: boolean;
+  compactLabel?: boolean;
   shiftPurple?: boolean;
   alphaPurple?: boolean;
   shiftActive?: boolean;
@@ -3663,33 +4000,38 @@ function SciKey({
 }) {
   const shiftColor = shiftPurple ? '#d8a7f2' : '#e0a82e';
   const alphaColor = alphaPurple ? '#d8a7f2' : '#e85370';
+  const rightLabel = blueLabel ?? alphaLabel;
+  const rightColor = blueLabel ? '#38bdf8' : alphaColor;
+  const legendSizeCls = legendLarge ? 'text-[9.5px]' : 'text-[7px]';
 
   return (
     <div className="flex flex-col items-stretch select-none">
-      <div className="h-[11px] flex items-end justify-between px-[1px] leading-none mb-[2px] pointer-events-none">
+      <div className="h-[12px] flex items-end justify-between px-[1px] leading-none mb-[2px] pointer-events-none">
         <span
-          className={`inline-flex items-center text-[6.8px] font-bold tracking-tight whitespace-nowrap ${
+          className={`inline-flex items-center ${legendSizeCls} font-bold tracking-tight whitespace-nowrap ${
             shiftActive && shiftLabel ? 'brightness-125' : ''
           }`}
           style={{ color: shiftColor }}
         >
           {shiftLabel ?? ''}
         </span>
-        {alphaLabel && (
+        {rightLabel && (
           <span
-            className={`text-[7px] font-bold tracking-tight ml-[2px] shrink-0 ${
-              (alphaActive || stoHighlight) ? 'brightness-125' : ''
+            className={`${blueLabel ? 'text-[9px]' : legendSizeCls} font-bold tracking-tight ml-[1px] shrink-0 whitespace-nowrap ${
+              !blueLabel && (alphaActive || stoHighlight) ? 'brightness-125' : ''
             }`}
-            style={{ color: alphaColor }}
+            style={{ color: rightColor }}
           >
-            {alphaLabel}
+            {rightLabel}
           </span>
         )}
       </div>
       <button
         type="button"
         onClick={onClick}
-        className={`w-full h-[28px] rounded-[5px] flex items-center justify-center text-[10.5px] font-semibold text-[#f8fafc] cursor-pointer active:translate-y-[1.5px] transition-transform whitespace-nowrap touch-manipulation select-none ${
+        className={`w-full h-[28px] px-[2px] py-[1px] rounded-[5px] flex items-center justify-center ${
+          compactLabel ? 'text-[11.5px] tracking-[-0.02em]' : 'text-[13.5px]'
+        } font-semibold text-[#f8fafc] cursor-pointer active:translate-y-[1.5px] transition-transform whitespace-nowrap touch-manipulation select-none ${
           stoHighlight ? 'ring-1 ring-[#e85370]' : ''
         }`}
         style={{
@@ -3755,8 +4097,12 @@ function NumKey({
       <button
         type="button"
         onClick={onClick}
-        className={`w-full h-[34px] rounded-[7px] flex items-center justify-center font-bold cursor-pointer active:translate-y-[1.5px] transition-transform whitespace-nowrap tabular-nums touch-manipulation select-none ${
-          isBlue ? 'text-[12px] tracking-[0.04em] text-white' : variant === 'op' ? 'text-[17px] text-[#111827]' : 'text-[16.5px] text-[#111827]'
+        className={`w-full h-[34px] px-[2px] py-[1px] rounded-[7px] flex items-center justify-center font-bold cursor-pointer active:translate-y-[1.5px] transition-transform whitespace-nowrap tabular-nums touch-manipulation select-none ${
+          isBlue
+            ? 'text-[15px] tracking-[-0.02em] text-white'
+            : variant === 'op'
+              ? 'text-[20px] text-[#111827]'
+              : 'text-[19.5px] text-[#111827]'
         }`}
         style={
           isBlue

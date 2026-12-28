@@ -26,14 +26,14 @@ function CursorBar({ cursorRef }: { cursorRef?: RefObject<HTMLSpanElement | null
 function EmptySlotBox({ active, cursorRef }: { active: boolean; cursorRef?: RefObject<HTMLSpanElement | null> }) {
   if (active) {
     return (
-      <span className="inline-flex items-center justify-center min-w-[9px] h-[12px] border border-dashed border-[#141c13]/55 px-[1px]">
+      <span className="inline-flex items-center justify-center min-w-[0.58em] h-[0.84em] border border-dashed border-[#141c13]/60 px-[1px] align-middle">
         <CursorBar cursorRef={cursorRef} />
       </span>
     );
   }
   return (
     <span
-      className="inline-block w-[8px] h-[11px] border border-dashed border-[#141c13]/75 align-middle"
+      className="inline-block w-[0.56em] h-[0.78em] border border-dashed border-[#141c13]/80 align-middle"
       aria-hidden="true"
     />
   );
@@ -220,13 +220,25 @@ function renderNode(node: ExprNode, ctx: RenderCtx, depth: number): ReactNode {
 
     case 'power':
       return (
-        <sup
+        <span
           key={node.id}
-          className="inline-flex items-center leading-none font-semibold align-super ml-[0.5px]"
-          style={{ fontSize: '0.72em', verticalAlign: '0.52em' }}
+          className="inline-flex items-baseline align-baseline mx-[0.5px]"
         >
-          {renderSlot(node.exp, node.id, 'exp', ctx, depth + 1, true)}
-        </sup>
+          <span className="inline-flex items-center leading-[1.1]">
+            {renderSlot(node.base, node.id, 'base', ctx, depth + 1, true)}
+          </span>
+          <sup
+            data-power-exp="true"
+            className="inline-flex items-center leading-none font-bold ml-[0.5px]"
+            style={{
+              fontSize: depth === 0 ? '0.68em' : depth === 1 ? '0.78em' : '0.88em',
+              verticalAlign: 'baseline',
+              transform: 'translateY(-0.42em)',
+            }}
+          >
+            {renderSlot(node.exp, node.id, 'exp', ctx, depth + 1, true)}
+          </sup>
+        </span>
       );
 
     case 'log':
@@ -320,24 +332,24 @@ export function NaturalMathExpr({
   cursorRef?: RefObject<HTMLSpanElement | null>;
 }) {
   return (
-    <span className="inline-flex items-center font-mono text-[14.5px] leading-[1.2] tracking-[-0.02em] text-[#141c13] min-h-[20px] whitespace-nowrap">
+    <span className="inline-flex items-center font-mono text-[21px] font-bold leading-[1.3] tracking-[-0.025em] text-[#141c13] min-h-[26px] whitespace-nowrap">
       {renderSlot(nodes, 'ROOT', 'main', { cursor, showCursor, cursorRef }, 0, false)}
     </span>
   );
 }
 
-/** Stacked fraction and exact radical renderer for LCD result area */
+/** Stacked fraction, repeating decimal, scientific notation & exact radical renderer for LCD result area */
 export function NaturalMathResult({ text }: { text: string }) {
-  // Pure fraction: -3/4
+  // Pure fraction: -96/5
   const fracMatch = text.match(/^(-?)(\d+)\/(\d+)$/);
   if (fracMatch) {
     const [, sign, num, den] = fracMatch;
     return (
-      <span className="inline-flex items-center gap-[3px] font-mono font-bold text-[#141c13]">
+      <span className="inline-flex items-center gap-[3px] font-mono font-bold text-[#141c13] text-[20px]">
         {sign && <span className="text-[20px] leading-none">−</span>}
-        <span className="inline-flex flex-col items-center leading-[1.05] text-[15px]">
-          <span className="px-[4px] pb-[1px] border-b-[1.8px] border-[#141c13]">{num}</span>
-          <span className="px-[4px] pt-[1px]">{den}</span>
+        <span className="inline-flex flex-col items-center leading-[1.02] text-[15px]">
+          <span className="px-[4px] pb-[1.5px] border-b-[1.8px] border-[#141c13]">{num}</span>
+          <span className="px-[4px] pt-[1.5px]">{den}</span>
         </span>
       </span>
     );
@@ -348,17 +360,17 @@ export function NaturalMathResult({ text }: { text: string }) {
   if (radFracMatch) {
     const [, sign, coeff, rad, den] = radFracMatch;
     return (
-      <span className="inline-flex items-center gap-[3px] font-mono font-bold text-[#141c13]">
-        {sign && <span className="text-[19px] leading-none">−</span>}
-        <span className="inline-flex flex-col items-center leading-[1.05] text-[14px]">
-          <span className="inline-flex items-center px-[4px] pb-[1px] border-b-[1.7px] border-[#141c13]">
+      <span className="inline-flex items-center gap-[3px] font-mono font-bold text-[#141c13] text-[20px]">
+        {sign && <span className="text-[20px] leading-none">−</span>}
+        <span className="inline-flex flex-col items-center leading-[1.02] text-[14px]">
+          <span className="inline-flex items-center px-[4px] pb-[1.5px] border-b-[1.7px] border-[#141c13]">
             <span>{coeff}</span>
             <span className="inline-flex items-stretch">
               <StretchingRadicalSvg small />
-              <span className="border-t-[1.5px] border-[#141c13] px-[2px] leading-none">{rad}</span>
+              <span className="border-t-[1.6px] border-[#141c13] px-[2px] leading-none">{rad}</span>
             </span>
           </span>
-          <span className="px-[4px] pt-[1px]">{den}</span>
+          <span className="px-[4px] pt-[1.5px]">{den}</span>
         </span>
       </span>
     );
@@ -369,12 +381,12 @@ export function NaturalMathResult({ text }: { text: string }) {
   if (radMatch) {
     const [, sign, coeff, rad] = radMatch;
     return (
-      <span className="inline-flex items-center font-mono font-bold text-[#141c13] text-[20px] leading-none">
+      <span className="inline-flex items-center font-mono font-bold text-[#141c13] text-[24px] leading-none">
         {sign && <span>−</span>}
         <span>{coeff}</span>
         <span className="inline-flex items-stretch ml-[1px]">
           <StretchingRadicalSvg />
-          <span className="border-t-[1.7px] border-[#141c13] px-[2px] pt-[1px] leading-none">
+          <span className="border-t-[2px] border-[#141c13] px-[2px] pt-[1px] leading-none">
             {rad}
           </span>
         </span>
@@ -387,15 +399,51 @@ export function NaturalMathResult({ text }: { text: string }) {
   if (mixedMatch) {
     const [, sign, whole, num, den] = mixedMatch;
     return (
-      <span className="inline-flex items-center gap-[3px] font-mono font-bold text-[#141c13]">
+      <span className="inline-flex items-center gap-[3px] font-mono font-bold text-[#141c13] text-[20px]">
         <span className="text-[20px] leading-none">
           {sign ? '−' : ''}
           {whole}
         </span>
-        <span className="inline-flex flex-col items-center leading-[1.05] text-[13px]">
-          <span className="px-[3px] pb-[1px] border-b-[1.6px] border-[#141c13]">{num}</span>
-          <span className="px-[3px] pt-[1px]">{den}</span>
+        <span className="inline-flex flex-col items-center leading-[1.02] text-[14px]">
+          <span className="px-[3px] pb-[1.5px] border-b-[1.7px] border-[#141c13]">{num}</span>
+          <span className="px-[3px] pt-[1.5px]">{den}</span>
         </span>
+      </span>
+    );
+  }
+
+  // Scientific notation: 4.011991915×10^99 or 1.371742112×10^-3
+  const sciMatch = text.match(/^(-?\d+(?:\.\d+)?)×10\^(-?\d+)$/);
+  if (sciMatch) {
+    const [, mant, exp] = sciMatch;
+    return (
+      <span className="inline-flex items-baseline font-mono font-bold tabular-nums tracking-[-0.04em] text-[#141c13] whitespace-nowrap leading-none text-[21px]">
+        <span>{mant.replace(/-/g, '−')}</span>
+        <span className="text-[0.82em] ml-[1px]">×10</span>
+        <sup
+          className="text-[0.64em] font-bold leading-none ml-[0.5px]"
+          style={{ verticalAlign: '0.52em' }}
+        >
+          {exp.replace(/-/g, '−')}
+        </sup>
+      </span>
+    );
+  }
+
+  // Repeating decimal: 9.(65) or 0.1(6) with elevated mini Casio parens
+  const repMatch = text.match(/^(-?\d*\.\d*)\((\d+)\)$/);
+  if (repMatch) {
+    const [, head, period] = repMatch;
+    const sizeCls =
+      text.length > 15 ? 'text-[17px]' : text.length > 11 ? 'text-[22px]' : 'text-[28px]';
+    return (
+      <span
+        className={`inline-flex items-baseline font-mono font-bold tabular-nums tracking-[-0.03em] text-[#141c13] whitespace-nowrap leading-none ${sizeCls}`}
+      >
+        <span>{head.replace(/-/g, '−')}</span>
+        <span style={{ fontSize: '0.72em', verticalAlign: '0.12em', margin: '0 0.5px' }}>(</span>
+        <span>{period}</span>
+        <span style={{ fontSize: '0.72em', verticalAlign: '0.12em', margin: '0 0.5px' }}>)</span>
       </span>
     );
   }

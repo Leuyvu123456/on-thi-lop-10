@@ -88,17 +88,79 @@ export function cleanNumber(val: number): number {
   return Number(val.toPrecision(12));
 }
 
+export const MAX_CASIO_VALUE = 1e100;
+
+function formatScientific10(val: number): string {
+  const expStr = val.toExponential(9); // 1 non-zero int digit + 9 decimal digits = 10 sig figs
+  const [rawMant, rawExp] = expStr.split('e');
+  const exp = Number(rawExp);
+  if (!Number.isFinite(exp) || exp >= 100) return 'Math ERROR';
+  const mant = rawMant.includes('.') ? rawMant.replace(/\.?0+$/, '') : rawMant;
+  return `${mant}×10^${exp}`;
+}
+
 export function formatCalcNumber(val: number): string {
-  if (!Number.isFinite(val)) {
-    return Number.isNaN(val) ? 'Math ERROR' : val > 0 ? '∞' : '-∞';
+  if (!Number.isFinite(val) || Math.abs(val) >= MAX_CASIO_VALUE) {
+    return 'Math ERROR';
   }
   const c = cleanNumber(val);
   if (c === 0) return '0';
   const abs = Math.abs(c);
-  if (abs >= 1e10 || (abs > 0 && abs < 1e-6)) {
-    return c.toExponential(6).replace(/\.?0+e/, 'e').replace('e+', '×10^').replace('e-', '×10^-');
+  if (abs >= 1e10 || abs < 1e-2) {
+    return formatScientific10(c);
   }
-  return String(c);
+  const p = c.toPrecision(10);
+  if (p.includes('e') || p.includes('E')) {
+    return formatScientific10(Number(p));
+  }
+  return p.includes('.') ? p.replace(/\.?0+$/, '') : p;
+}
+
+/**
+ * Remainder-tracking long division to detect exact repeating decimals.
+ * e.g. "956/99" -> "9.(65)", "1/6" -> "0.1(6)", "-1/3" -> "-0.(3)".
+ * Returns null if terminating or period exceeds maxPeriod / display width.
+ */
+export function toRepeatingDecimalString(
+  fracStr: string,
+  maxPeriod = 15,
+  maxTotalChars = 20
+): string | null {
+  const m = fracStr.match(/^(-?)(\d+)\/(\d+)$/);
+  if (!m) return null;
+  const sign = m[1];
+  const num = Number(m[2]);
+  const den = Number(m[3]);
+  if (!Number.isSafeInteger(num) || !Number.isSafeInteger(den) || den <= 0) return null;
+
+  const intPart = Math.floor(num / den);
+  let rem = num % den;
+  if (rem === 0) return null;
+
+  const remPos = new Map<number, number>();
+  const digits: string[] = [];
+  let repeatStart = -1;
+
+  while (rem !== 0) {
+    if (remPos.has(rem)) {
+      repeatStart = remPos.get(rem)!;
+      break;
+    }
+    if (digits.length > 40) return null;
+    remPos.set(rem, digits.length);
+    rem *= 10;
+    digits.push(String(Math.floor(rem / den)));
+    rem %= den;
+  }
+
+  if (repeatStart === -1) return null;
+  const nonRepeat = digits.slice(0, repeatStart).join('');
+  const repeat = digits.slice(repeatStart).join('');
+  if (repeat.length === 0 || repeat.length > maxPeriod) return null;
+
+  const out = `${sign}${intPart}.${nonRepeat}(${repeat})`;
+  if (out.length > maxTotalChars) return null;
+  return out;
 }
 
 /**
@@ -587,7 +649,7 @@ export function evaluateExpression(rawExpr: string, ctx: EvalContext): EvalResul
     if (pos < tokens.length) {
       throw new Error('Syntax ERROR');
     }
-    if (Number.isNaN(result) || !Number.isFinite(result)) {
+    if (Number.isNaN(result) || !Number.isFinite(result) || Math.abs(result) >= MAX_CASIO_VALUE) {
       return { ok: false, error: 'Math ERROR' };
     }
     return { ok: true, value: cleanNumber(result) };

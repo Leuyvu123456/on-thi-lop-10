@@ -21,7 +21,7 @@ export type ExprNode =
   | { id: string; type: 'mixedFraction'; whole: ExprNode[]; num: ExprNode[]; den: ExprNode[] }
   | { id: string; type: 'sqrt'; body: ExprNode[] }
   | { id: string; type: 'nthRoot'; degree: ExprNode[]; body: ExprNode[] }
-  | { id: string; type: 'power'; exp: ExprNode[] }
+  | { id: string; type: 'power'; base: ExprNode[]; exp: ExprNode[] }
   | { id: string; type: 'log'; base: ExprNode[]; body: ExprNode[] }
   | { id: string; type: 'integral'; lower: ExprNode[]; upper: ExprNode[]; body: ExprNode[] }
   | { id: string; type: 'sum'; lower: ExprNode[]; upper: ExprNode[]; body: ExprNode[] }
@@ -65,7 +65,7 @@ export function getContainerSlots(node: ExprNode): ExprSlotName[] {
     case 'nthRoot':
       return ['degree', 'body'];
     case 'power':
-      return ['exp'];
+      return ['base', 'exp'];
     case 'log':
       return ['base', 'body'];
     case 'integral':
@@ -96,7 +96,7 @@ export function getSlotArray(node: ExprNode, slot: ExprSlotName): ExprNode[] {
     return slot === 'degree' ? node.degree : slot === 'body' ? node.body : [];
   }
   if (node.type === 'power') {
-    return slot === 'exp' ? node.exp : [];
+    return slot === 'base' ? node.base : slot === 'exp' ? node.exp : [];
   }
   if (node.type === 'log') {
     return slot === 'base' ? node.base : slot === 'body' ? node.body : [];
@@ -128,6 +128,7 @@ function setSlotArray(node: ExprNode, slot: ExprSlotName, next: ExprNode[]): Exp
     if (slot === 'body') return { ...node, body: next };
   }
   if (node.type === 'power') {
+    if (slot === 'base') return { ...node, base: next };
     if (slot === 'exp') return { ...node, exp: next };
   }
   if (node.type === 'log') {
@@ -161,7 +162,7 @@ export function cloneAst(nodes: ExprNode[]): ExprNode[] {
       case 'nthRoot':
         return { ...n, degree: cloneAst(n.degree), body: cloneAst(n.body) };
       case 'power':
-        return { ...n, exp: cloneAst(n.exp) };
+        return { ...n, base: cloneAst(n.base), exp: cloneAst(n.exp) };
       case 'log':
         return { ...n, base: cloneAst(n.base), body: cloneAst(n.body) };
       case 'integral':
@@ -374,8 +375,8 @@ export function insertContainerAtCursor(
       targetSlot = 'degree';
       break;
     case 'power':
-      node = { id: nextNodeId(), type: 'power', exp: [] };
-      targetSlot = 'exp';
+      node = { id: nextNodeId(), type: 'power', base: [], exp: [] };
+      targetSlot = 'base';
       break;
     case 'log':
       node = { id: nextNodeId(), type: 'log', base: [], body: [] };
@@ -411,35 +412,101 @@ export function insertContainerAtCursor(
   };
 }
 
-/** Insert a prefilled superscript power (e.g. x², x³, x⁻¹) and keep cursor right after it */
-export function insertPrefilledPowerAtCursor(
+/** Find start index of contiguous operand or matched (...) block right before safeIdx */
+function findPrecedingOperandStart(arr: ExprNode[], safeIdx: number): number {
+  if (safeIdx <= 0) return safeIdx;
+  const last = arr[safeIdx - 1];
+
+  // If immediately after a closing ')', scoop back to its matching '('
+  if (last.type === 'char' && last.value === ')') {
+    let depth = 0;
+    let i = safeIdx - 1;
+    while (i >= 0) {
+      const n = arr[i];
+      if (n.type === 'char') {
+        if (n.value === ')') depth += 1;
+        else if (n.value === '(' || n.value.endsWith('(')) {
+          depth -= 1;
+          if (depth === 0) return i;
+        }
+      }
+      i -= 1;
+    }
+    return 0;
+  }
+
+  // Otherwise scoop contiguous digits/constants/containers stopping at binary operators or '('
+  let start = safeIdx;
+  while (start > 0) {
+    const prev = arr[start - 1];
+    if (isOperatorOrBoundary(prev)) break;
+    if (prev.type === 'char' && prev.value.length > 1 && prev.value.endsWith('(')) break;
+    start -= 1;
+  }
+  return start;
+}
+
+/**
+ * Smart Casio power insertion for x^□, x², x³, x⁻¹:
+ * - No operand before cursor -> insert □^□ (or □²) and place cursor inside `base`.
+ * - Operand or (...) before cursor -> scoop it into `base`; for x^□ put cursor in `exp`,
+ *   for prefilled exponent (2, 3, -1) leave cursor right after the power node.
+ */
+export function insertPowerAtCursor(
   root: ExprNode[],
   cursor: CursorState,
-  exponent: string
+  prefilledExp?: string
 ): AstEditResult {
   const arr = findSlotArray(root, cursor.parentId, cursor.slot);
   if (!arr) return { root, cursor };
   const safeIdx = Math.min(Math.max(0, cursor.index), arr.length);
 
+  const start = findPrecedingOperandStart(arr, safeIdx);
+  const scooped = arr.slice(start, safeIdx);
   const powNode: ExprNode = {
     id: nextNodeId(),
     type: 'power',
-    exp: stringToNodes(exponent),
+    base: cloneAst(scooped),
+    exp: prefilledExp ? stringToNodes(prefilledExp) : [],
   };
 
   const nextRoot = updateSlot(root, cursor.parentId, cursor.slot, (list) => [
-    ...list.slice(0, safeIdx),
+    ...list.slice(0, start),
     powNode,
     ...list.slice(safeIdx),
   ]);
 
+  if (scooped.length === 0) {
+    // Empty screen / after operator -> cursor inside base box □
+    return {
+      root: nextRoot,
+      cursor: { parentId: powNode.id, slot: 'base', index: 0 },
+    };
+  }
+  if (prefilledExp) {
+    // Scooped base + prefilled exponent (x², x³, x⁻¹) -> continue right after node
+    return {
+      root: nextRoot,
+      cursor: { ...cursor, index: start + 1 },
+    };
+  }
+  // Scooped base + empty exponent (x^□) -> cursor inside exp box
   return {
     root: nextRoot,
-    cursor: { ...cursor, index: safeIdx + 1 },
+    cursor: { parentId: powNode.id, slot: 'exp', index: 0 },
   };
 }
 
-/** Insert base string ('10' or 'e') followed immediately by an empty superscript power box */
+/** Insert a prefilled superscript power (delegates to smart insertPowerAtCursor) */
+export function insertPrefilledPowerAtCursor(
+  root: ExprNode[],
+  cursor: CursorState,
+  exponent: string
+): AstEditResult {
+  return insertPowerAtCursor(root, cursor, exponent);
+}
+
+/** Insert base string ('10' or 'e') as power node base with empty exponent box */
 export function insertBasePowerBoxAtCursor(
   root: ExprNode[],
   cursor: CursorState,
@@ -449,12 +516,15 @@ export function insertBasePowerBoxAtCursor(
   if (!arr) return { root, cursor };
   const safeIdx = Math.min(Math.max(0, cursor.index), arr.length);
 
-  const baseNodes = stringToNodes(base);
-  const powNode: ExprNode = { id: nextNodeId(), type: 'power', exp: [] };
+  const powNode: ExprNode = {
+    id: nextNodeId(),
+    type: 'power',
+    base: stringToNodes(base),
+    exp: [],
+  };
 
   const nextRoot = updateSlot(root, cursor.parentId, cursor.slot, (list) => [
     ...list.slice(0, safeIdx),
-    ...baseNodes,
     powNode,
     ...list.slice(safeIdx),
   ]);
@@ -621,6 +691,14 @@ export function moveCursor(
         return { parentId: n.id, slot: 'degree', index: n.degree.length };
       }
     }
+    if (n.type === 'power') {
+      if (dir === 'up' && walkSlot === 'base') {
+        return { parentId: n.id, slot: 'exp', index: 0 };
+      }
+      if (dir === 'down' && walkSlot === 'exp') {
+        return { parentId: n.id, slot: 'base', index: n.base.length };
+      }
+    }
     if (n.type === 'log') {
       if (dir === 'up' && walkSlot === 'base') {
         return { parentId: n.id, slot: 'body', index: 0 };
@@ -662,6 +740,7 @@ export function astToExpression(nodes: ExprNode[]): string {
       !(prev.type === 'char' && prev.value.endsWith('(')) &&
       (n.type === 'sqrt' ||
         n.type === 'nthRoot' ||
+        n.type === 'power' ||
         n.type === 'log' ||
         n.type === 'abs' ||
         n.type === 'fraction' ||
@@ -754,8 +833,9 @@ export function astToExpression(nodes: ExprNode[]): string {
         break;
       }
       case 'power': {
-        const exp = astToExpression(n.exp);
-        parts.push(`^(${exp})`);
+        const base = astToExpression(n.base) || '0';
+        const exp = astToExpression(n.exp) || '1';
+        parts.push(`((${base})^(${exp}))`);
         break;
       }
       case 'log': {
@@ -819,7 +899,7 @@ export function astToDisplayText(nodes: ExprNode[]): string {
             : `${d}√(${astToDisplayText(n.body)})`;
         }
         case 'power':
-          return `^(${astToDisplayText(n.exp)})`;
+          return `(${astToDisplayText(n.base)})^(${astToDisplayText(n.exp)})`;
         case 'log':
           return `log_${astToDisplayText(n.base)}(${astToDisplayText(n.body)})`;
         case 'integral':

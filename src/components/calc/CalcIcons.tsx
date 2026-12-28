@@ -21,122 +21,129 @@ export function ClassWizMenuIcon({ kind }: { kind: MenuIconKind }) {
   switch (kind) {
     case 'calc':
       return (
-        <svg viewBox="0 0 22 18" className="w-[20px] h-[16px]" fill="currentColor" aria-hidden="true">
+        <svg viewBox="0 0 36 22" className="w-[34px] h-[20px]" fill="currentColor" aria-hidden="true">
           {/* × */}
-          <path d="M3.2 2.4L4.4 1.2 6 2.8 7.6 1.2 8.8 2.4 7.2 4 8.8 5.6 7.6 6.8 6 5.2 4.4 6.8 3.2 5.6 4.8 4z" />
+          <path d="M5.2 2.4L7.2 0.4 10 3.2 12.8 0.4 14.8 2.4 12 5.2 14.8 8 12.8 10 10 7.2 7.2 10 5.2 8 8 5.2z" />
           {/* ÷ */}
-          <circle cx="15.5" cy="1.8" r="1.15" />
-          <rect x="12.2" y="3.3" width="6.6" height="1.4" />
-          <circle cx="15.5" cy="6.2" r="1.15" />
+          <circle cx="25.5" cy="2.1" r="1.7" />
+          <rect x="20.4" y="4.3" width="10.2" height="2.1" />
+          <circle cx="25.5" cy="8.6" r="1.7" />
           {/* + */}
-          <rect x="5.2" y="10.2" width="1.6" height="6.4" />
-          <rect x="2.8" y="12.6" width="6.4" height="1.6" />
+          <rect x="8.8" y="12.2" width="2.4" height="9.2" />
+          <rect x="5.4" y="15.6" width="9.2" height="2.4" />
           {/* − */}
-          <rect x="12.2" y="12.6" width="6.6" height="1.6" />
+          <rect x="20.4" y="15.6" width="10.2" height="2.4" />
         </svg>
       );
     case 'complex':
       return (
-        <svg viewBox="0 0 26 18" className="w-[22px] h-[15px]" fill="none" stroke="currentColor" aria-hidden="true">
-          {/* boxed i */}
-          <rect x="1.2" y="2.2" width="9.2" height="13.6" strokeWidth="1.4" />
-          <circle cx="5.8" cy="5.6" r="1" fill="currentColor" stroke="none" />
-          <line x1="5.8" y1="8.2" x2="5.8" y2="13.2" strokeWidth="1.8" />
-          <line x1="4.4" y1="13.2" x2="7.2" y2="13.2" strokeWidth="1.3" />
-          {/* angle ∠ with arc */}
-          <polyline points="23.5,4.2 13.5,14.5 24,14.5" strokeWidth="1.6" />
-          <path d="M18.2 14.5 A4.6 4.6 0 0 0 16.9 11.2" strokeWidth="1.2" />
+        <svg viewBox="0 0 38 22" className="w-[35px] h-[20px]" fill="none" stroke="currentColor" aria-hidden="true">
+          {/* boxed bold i */}
+          <rect x="2" y="2" width="13.5" height="18" strokeWidth="1.9" />
+          <circle cx="8.8" cy="6.2" r="1.5" fill="currentColor" stroke="none" />
+          <line x1="8.8" y1="9.6" x2="8.8" y2="16.5" strokeWidth="2.4" />
+          <line x1="6.4" y1="16.5" x2="11.2" y2="16.5" strokeWidth="1.8" />
+          {/* bold angle ∠ with arc */}
+          <polyline points="35,4.2 19.5,18.5 35.8,18.5" strokeWidth="2.1" strokeLinejoin="round" />
+          <path d="M26.8 18.5 A7 7 0 0 0 24.8 13.4" strokeWidth="1.8" />
         </svg>
       );
     case 'base':
       return (
-        <svg viewBox="0 0 28 18" className="w-[25px] h-[16px]" fill="currentColor" aria-hidden="true">
-          <text x="5.5" y="7.8" fontSize="8" fontWeight="700" fontFamily="monospace" textAnchor="middle">2</text>
-          <text x="19" y="7.8" fontSize="8" fontWeight="700" fontFamily="monospace" textAnchor="middle">8</text>
-          <text x="6.5" y="16" fontSize="7.4" fontWeight="700" fontFamily="monospace" textAnchor="middle">10</text>
-          <text x="20.5" y="16" fontSize="7.4" fontWeight="700" fontFamily="monospace" textAnchor="middle">16</text>
+        <svg viewBox="0 0 40 22" className="w-[36px] h-[20px]" fill="currentColor" aria-hidden="true">
+          <text x="9" y="9.8" fontSize="10.5" fontWeight="800" fontFamily="monospace" textAnchor="middle">2</text>
+          <text x="29" y="9.8" fontSize="10.5" fontWeight="800" fontFamily="monospace" textAnchor="middle">8</text>
+          <text x="9.5" y="20.2" fontSize="9.8" fontWeight="800" fontFamily="monospace" textAnchor="middle">10</text>
+          <text x="29.5" y="20.2" fontSize="9.8" fontWeight="800" fontFamily="monospace" textAnchor="middle">16</text>
         </svg>
       );
     case 'matrix':
       return (
-        <svg viewBox="0 0 28 18" className="w-[24px] h-[16px]" fill="none" stroke="currentColor" aria-hidden="true">
-          <polyline points="5.2,2.2 2,2.2 2,15.8 5.2,15.8" strokeWidth="1.6" />
-          <polyline points="22.8,2.2 26,2.2 26,15.8 22.8,15.8" strokeWidth="1.6" />
-          {/* 田 grid */}
-          <rect x="8.2" y="3.5" width="11.6" height="11" strokeWidth="1.4" />
-          <line x1="14" y1="3.5" x2="14" y2="14.5" strokeWidth="1.4" />
-          <line x1="8.2" y1="9" x2="19.8" y2="9" strokeWidth="1.4" />
+        <svg viewBox="0 0 40 22" className="w-[36px] h-[20px]" fill="none" stroke="currentColor" aria-hidden="true">
+          <polyline points="7.5,2 2.5,2 2.5,20 7.5,20" strokeWidth="2.1" />
+          <polyline points="32.5,2 37.5,2 37.5,20 32.5,20" strokeWidth="2.1" />
+          {/* bold 田 grid */}
+          <rect x="11.2" y="3.5" width="17.6" height="15" strokeWidth="1.8" />
+          <line x1="20" y1="3.5" x2="20" y2="18.5" strokeWidth="1.8" />
+          <line x1="11.2" y1="11" x2="28.8" y2="11" strokeWidth="1.8" />
         </svg>
       );
     case 'vector':
       return (
-        <svg viewBox="0 0 26 18" className="w-[22px] h-[15px]" fill="none" stroke="currentColor" aria-hidden="true">
-          {/* two rays / axes ↗ */}
-          <line x1="4" y1="14.5" x2="14" y2="3.5" strokeWidth="1.6" />
-          <polyline points="10.2,3.5 14.3,3.2 14.2,7.2" strokeWidth="1.5" />
-          <line x1="4" y1="14.5" x2="16.5" y2="14.5" strokeWidth="1.4" />
-          <line x1="4" y1="14.5" x2="4" y2="5" strokeWidth="1.4" />
-          {/* v */}
-          <text x="20.5" y="13.5" fontSize="11.5" fontWeight="700" fontStyle="italic" fontFamily="serif" fill="currentColor" stroke="none" textAnchor="middle">v</text>
+        <svg viewBox="0 0 38 22" className="w-[35px] h-[20px]" fill="none" stroke="currentColor" aria-hidden="true">
+          {/* axes & bold vector arrow */}
+          <line x1="4" y1="18.8" x2="19.5" y2="3.2" strokeWidth="2.1" strokeLinecap="round" />
+          <polyline points="13.8,3.2 19.8,2.9 19.5,8.8" strokeWidth="2" strokeLinejoin="round" />
+          <line x1="4" y1="18.8" x2="21.5" y2="18.8" strokeWidth="1.8" />
+          <line x1="4" y1="18.8" x2="4" y2="5.5" strokeWidth="1.8" />
+          {/* bold italic v */}
+          <text x="30" y="17.2" fontSize="16.5" fontWeight="800" fontStyle="italic" fontFamily="serif" fill="currentColor" stroke="none" textAnchor="middle">v</text>
         </svg>
       );
     case 'stats':
       return (
-        <svg viewBox="0 0 26 18" className="w-[22px] h-[15px]" fill="currentColor" aria-hidden="true">
-          <rect x="2" y="14.5" width="22" height="1.4" />
-          <rect x="3.5" y="7" width="3.6" height="7.5" />
-          <rect x="8.8" y="2.5" width="3.6" height="12" />
-          <rect x="14.1" y="9" width="3.6" height="5.5" />
-          <rect x="19.4" y="4.5" width="3.6" height="10" />
+        <svg viewBox="0 0 38 22" className="w-[35px] h-[20px]" fill="currentColor" aria-hidden="true">
+          <rect x="2" y="18.5" width="34" height="2.2" />
+          <rect x="4" y="9" width="5.8" height="9.8" />
+          <rect x="12" y="2.2" width="5.8" height="16.6" />
+          <rect x="20" y="11.2" width="5.8" height="7.6" />
+          <rect x="28" y="5.2" width="5.8" height="13.6" />
         </svg>
       );
     case 'dist':
       return (
-        <svg viewBox="0 0 28 18" className="w-[24px] h-[15px]" fill="none" stroke="currentColor" aria-hidden="true">
-          <line x1="1.5" y1="14.5" x2="26.5" y2="14.5" strokeWidth="1.2" />
-          <line x1="14" y1="1.8" x2="14" y2="15" strokeWidth="1" strokeDasharray="2 1.2" />
-          <path d="M2.5 14.3 C7.2 14.3, 9.6 3, 14 3 C18.4 3, 20.8 14.3, 25.5 14.3" strokeWidth="1.7" />
+        <svg viewBox="0 0 40 22" className="w-[36px] h-[20px]" fill="none" stroke="currentColor" aria-hidden="true">
+          <line x1="1.5" y1="18.8" x2="38.5" y2="18.8" strokeWidth="1.8" />
+          <line x1="20" y1="1.8" x2="20" y2="19.2" strokeWidth="1.6" strokeDasharray="2.2 1.4" />
+          <path d="M2.5 18.4 C10 18.4, 13.4 2.8, 20 2.8 C26.6 2.8, 30 18.4, 37.5 18.4" strokeWidth="2.1" />
         </svg>
       );
     case 'spreadsheet':
       return (
-        <svg viewBox="0 0 26 18" className="w-[22px] h-[15px]" fill="none" stroke="currentColor" aria-hidden="true">
-          <rect x="2" y="2" width="22" height="14" strokeWidth="1.5" />
-          <rect x="2" y="2" width="22" height="4" fill="currentColor" stroke="none" opacity="0.28" />
-          <line x1="2" y1="6.2" x2="24" y2="6.2" strokeWidth="1.2" />
-          <line x1="2" y1="11.1" x2="24" y2="11.1" strokeWidth="1.2" />
-          <line x1="9.3" y1="2" x2="9.3" y2="16" strokeWidth="1.2" />
-          <line x1="16.7" y1="2" x2="16.7" y2="16" strokeWidth="1.2" />
+        <svg viewBox="0 0 38 22" className="w-[35px] h-[20px]" fill="none" stroke="currentColor" aria-hidden="true">
+          <rect x="2" y="2" width="34" height="18" strokeWidth="1.9" />
+          <rect x="2" y="2" width="34" height="5.8" fill="currentColor" stroke="none" opacity="0.26" />
+          <line x1="2" y1="8" x2="36" y2="8" strokeWidth="1.7" />
+          <line x1="2" y1="14" x2="36" y2="14" strokeWidth="1.7" />
+          <line x1="13.3" y1="2" x2="13.3" y2="20" strokeWidth="1.7" />
+          <line x1="24.7" y1="2" x2="24.7" y2="20" strokeWidth="1.7" />
         </svg>
       );
     case 'table':
       return (
-        <svg viewBox="0 0 28 18" className="w-[24px] h-[15px]" fill="currentColor" aria-hidden="true">
-          <text x="14" y="8" fontSize="6.7" fontWeight="700" fontFamily="monospace" textAnchor="middle">f(x)</text>
-          <text x="14" y="15.8" fontSize="6.7" fontWeight="700" fontFamily="monospace" textAnchor="middle">g(x)</text>
+        <svg viewBox="0 0 40 22" className="w-[36px] h-[20px]" fill="none" stroke="currentColor" aria-hidden="true">
+          <rect x="2" y="1.8" width="36" height="18.4" strokeWidth="1.8" />
+          <line x1="20" y1="1.8" x2="20" y2="20.2" strokeWidth="1.6" />
+          <line x1="2" y1="10.8" x2="38" y2="10.8" strokeWidth="1.5" />
+          <text x="11" y="8.6" fontSize="6.6" fontWeight="800" fontFamily="monospace" fill="currentColor" stroke="none" textAnchor="middle">f(x)</text>
+          <text x="29" y="8.6" fontSize="6.6" fontWeight="800" fontFamily="monospace" fill="currentColor" stroke="none" textAnchor="middle">g(x)</text>
+          <rect x="5" y="13.5" width="12" height="1.8" fill="currentColor" stroke="none" />
+          <rect x="23" y="13.5" width="12" height="1.8" fill="currentColor" stroke="none" />
+          <rect x="5" y="16.5" width="12" height="1.8" fill="currentColor" stroke="none" />
+          <rect x="23" y="16.5" width="12" height="1.8" fill="currentColor" stroke="none" />
         </svg>
       );
     case 'eqn':
       return (
-        <svg viewBox="0 0 28 18" className="w-[24px] h-[15px]" fill="currentColor" aria-hidden="true">
-          <text x="14" y="12.5" fontSize="8.8" fontWeight="700" fontFamily="serif" fontStyle="italic" textAnchor="middle">xy=0</text>
+        <svg viewBox="0 0 42 22" className="w-[37px] h-[20px]" fill="currentColor" aria-hidden="true">
+          <text x="21" y="16.2" fontSize="14.2" fontWeight="800" fontFamily="serif" fontStyle="italic" textAnchor="middle" letterSpacing="-0.5">xy=0</text>
         </svg>
       );
     case 'ineq':
       return (
-        <svg viewBox="0 0 28 18" className="w-[24px] h-[15px]" fill="currentColor" aria-hidden="true">
-          <text x="14" y="13" fontSize="8.4" fontWeight="700" fontFamily="serif" textAnchor="middle">
+        <svg viewBox="0 0 42 22" className="w-[37px] h-[20px]" fill="currentColor" aria-hidden="true">
+          <text x="21" y="16.5" fontSize="12.5" fontWeight="800" fontFamily="serif" textAnchor="middle" letterSpacing="-0.4">
             <tspan fontStyle="italic">ax</tspan>
-            <tspan dy="-3.5" fontSize="5.6">2</tspan>
-            <tspan dy="3.5">&gt;0</tspan>
+            <tspan dy="-5.2" fontSize="8.2">2</tspan>
+            <tspan dy="5.2">&gt;0</tspan>
           </text>
         </svg>
       );
     case 'ratio':
       return (
-        <svg viewBox="0 0 28 18" className="w-[25px] h-[15px]" fill="currentColor" aria-hidden="true">
-          <text x="14" y="8.2" fontSize="7.4" fontWeight="700" fontFamily="monospace" textAnchor="middle">a:b=</text>
-          <text x="14" y="16" fontSize="7.4" fontWeight="700" fontFamily="monospace" textAnchor="middle">X:d</text>
+        <svg viewBox="0 0 42 22" className="w-[37px] h-[20px]" fill="currentColor" aria-hidden="true">
+          <text x="21" y="9.6" fontSize="9.8" fontWeight="800" fontFamily="monospace" textAnchor="middle">a:b=</text>
+          <text x="21" y="20.2" fontSize="9.8" fontWeight="800" fontFamily="monospace" textAnchor="middle">X:d</text>
         </svg>
       );
   }
@@ -146,52 +153,52 @@ export function ClassWizMenuIcon({ kind }: { kind: MenuIconKind }) {
 
 export function KeyIntegral() {
   return (
-    <svg viewBox="0 0 32 20" className="w-[27px] h-[17px] pointer-events-none" aria-hidden="true">
-      <path d="M9 3.6 C7.6 3.6 7.1 4.6 6.8 7 L5.4 13.8 C5.1 16 4.4 17 3.1 17" stroke="currentColor" strokeWidth="1.45" fill="none" strokeLinecap="round" />
-      <rect x="10.4" y="1.6" width="5" height="4.8" fill="none" stroke="currentColor" strokeWidth="1" strokeDasharray="1.6 1" />
-      <rect x="7.4" y="13.8" width="5" height="4.8" fill="none" stroke="currentColor" strokeWidth="1" strokeDasharray="1.6 1" />
-      <rect x="12.6" y="7.6" width="5.8" height="5.6" fill="none" stroke="currentColor" strokeWidth="1.15" />
-      <text x="20.2" y="12.7" fontSize="7" fill="currentColor" fontFamily="serif" fontStyle="italic" fontWeight="600">dx</text>
+    <svg viewBox="0 0 34 20" className="w-[33px] h-[19.5px] pointer-events-none" aria-hidden="true">
+      <path d="M8.5 2.4 C6.9 2.4 6.2 3.8 5.9 6.6 L4.6 13.8 C4.2 16.5 3.5 17.8 2 17.8" stroke="currentColor" strokeWidth="1.6" fill="none" strokeLinecap="round" />
+      <rect x="10.2" y="1.4" width="5.2" height="5" fill="none" stroke="currentColor" strokeWidth="1.1" strokeDasharray="1.6 1" />
+      <rect x="7.4" y="13.8" width="5.2" height="5" fill="none" stroke="currentColor" strokeWidth="1.1" strokeDasharray="1.6 1" />
+      <rect x="12.2" y="7.2" width="6.2" height="5.8" fill="none" stroke="currentColor" strokeWidth="1.25" />
+      <text x="20.4" y="13" fontSize="8.6" fill="currentColor" fontFamily="'Times New Roman', serif" fontStyle="italic" fontWeight="700">dx</text>
     </svg>
   );
 }
 
 export function KeyFraction() {
   return (
-    <svg viewBox="0 0 24 20" className="w-[19px] h-[16px] pointer-events-none" aria-hidden="true">
-      <rect x="7.5" y="1.6" width="9" height="6.4" fill="none" stroke="currentColor" strokeWidth="1.15" />
-      <line x1="3.5" y1="10" x2="20.5" y2="10" stroke="currentColor" strokeWidth="1.5" />
-      <rect x="7.5" y="12" width="9" height="6.4" fill="none" stroke="currentColor" strokeWidth="1.15" strokeDasharray="2 1.2" />
+    <svg viewBox="0 0 26 20" className="w-[24px] h-[19px] pointer-events-none" aria-hidden="true">
+      <rect x="8" y="1.2" width="10" height="6.8" fill="none" stroke="currentColor" strokeWidth="1.35" />
+      <line x1="2.5" y1="10" x2="23.5" y2="10" stroke="currentColor" strokeWidth="1.7" />
+      <rect x="8" y="12" width="10" height="6.8" fill="none" stroke="currentColor" strokeWidth="1.35" strokeDasharray="2 1.2" />
     </svg>
   );
 }
 
 export function KeySqrt() {
   return (
-    <svg viewBox="0 0 26 20" className="w-[22px] h-[16px] pointer-events-none" aria-hidden="true">
-      <polyline points="2.5,11.5 5.2,11.5 8,17.2 12.2,4.2 23.2,4.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-      <rect x="13.6" y="7" width="8" height="8" fill="none" stroke="currentColor" strokeWidth="1.1" strokeDasharray="2 1.2" />
+    <svg viewBox="0 0 28 20" className="w-[26px] h-[19px] pointer-events-none" aria-hidden="true">
+      <polyline points="1.8,11.6 5.2,11.6 8.4,18 13,3.2 26,3.2" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" strokeLinecap="round" />
+      <rect x="14.5" y="6.8" width="9" height="9" fill="none" stroke="currentColor" strokeWidth="1.3" strokeDasharray="2 1.2" />
     </svg>
   );
 }
 
 export function KeyPowerBox() {
   return (
-    <svg viewBox="0 0 26 20" className="w-[22px] h-[16px] pointer-events-none" aria-hidden="true">
-      <text x="8" y="16" fontSize="14" fill="currentColor" fontFamily="serif" fontStyle="italic" fontWeight="600" textAnchor="middle">x</text>
-      <rect x="13.6" y="2.8" width="7.2" height="6.6" fill="none" stroke="currentColor" strokeWidth="1.1" strokeDasharray="1.8 1.1" />
+    <svg viewBox="0 0 28 20" className="w-[26px] h-[19px] pointer-events-none" aria-hidden="true">
+      <text x="8.5" y="17" fontSize="16.5" fill="currentColor" fontFamily="'Times New Roman', serif" fontStyle="italic" fontWeight="700" textAnchor="middle">x</text>
+      <rect x="14.8" y="1.8" width="8.6" height="7.8" fill="none" stroke="currentColor" strokeWidth="1.3" strokeDasharray="1.8 1.1" />
     </svg>
   );
 }
 
 export function KeyLogBase() {
   return (
-    <svg viewBox="0 0 38 20" className="w-[33px] h-[17px] pointer-events-none" aria-hidden="true">
-      <text x="1" y="13.2" fontSize="9.8" fill="currentColor" fontFamily="system-ui, -apple-system, sans-serif" fontWeight="600">log</text>
+    <svg viewBox="0 0 40 20" className="w-[37px] h-[19px] pointer-events-none" aria-hidden="true">
+      <text x="0.5" y="13.8" fontSize="11.2" fill="currentColor" fontFamily="system-ui, -apple-system, sans-serif" fontWeight="700" letterSpacing="-0.3">log</text>
       {/* subscript hollow base square */}
-      <rect x="18.2" y="11" width="5.2" height="5.2" fill="none" stroke="currentColor" strokeWidth="1.05" />
-      {/* main argument hollow square, clearly separated */}
-      <rect x="25.8" y="5.2" width="7.2" height="7.8" fill="none" stroke="currentColor" strokeWidth="1.05" strokeDasharray="1.8 1" />
+      <rect x="19.6" y="11" width="5.8" height="5.8" fill="none" stroke="currentColor" strokeWidth="1.2" />
+      {/* main argument hollow square */}
+      <rect x="27.8" y="4.2" width="8.6" height="9.2" fill="none" stroke="currentColor" strokeWidth="1.25" strokeDasharray="1.8 1" />
     </svg>
   );
 }
