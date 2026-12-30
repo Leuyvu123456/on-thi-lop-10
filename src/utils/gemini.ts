@@ -12,11 +12,15 @@ import { SUBJECTS } from '../data/subjects';
  * TUYỆT ĐỐI không sử dụng model đời 2.x hoặc 1.5.
  */
 export const MODEL_FALLBACK_CHAIN = [
-  'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite-preview',
-  'gemma-3-27b-it',
-  'gemma-3-12b-it',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemma-4-31b-it',
+  'gemma-4-26b-a4b-it',
 ] as const;
+
 
 export const LOCKED_MODEL_FALLBACK_CHAIN = MODEL_FALLBACK_CHAIN;
 
