@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BookmarkPlus,
   BookOpen,
+  Loader2,
   Send,
   Sparkles,
   Square,
@@ -32,7 +33,7 @@ interface SidebarChatEntry extends TutorMessage {
 function getTruncationNote(reason?: StreamTruncationReason, custom?: string): string {
   if (custom) return custom;
   if (reason === 'MAX_TOKENS') return 'Phản hồi tạm dừng do đạt giới hạn độ dài.';
-  if (reason === 'WATCHDOG_TIMEOUT') return 'Kết nối AI bị chững quá 5 giây nên đã tạm dừng.';
+  if (reason === 'WATCHDOG_TIMEOUT') return 'Kết nối AI bị chững giữa chừng nên đã tạm dừng.';
   return 'Kết nối mạng bị gián đoạn giữa chừng.';
 }
 
@@ -64,6 +65,7 @@ export function AISidebar() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [subjectFallback, setSubjectFallback] = useState<SubjectId>('toan');
 
+  const sendingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const lastContextIdRef = useRef<string | null>(null);
@@ -75,12 +77,25 @@ export function AISidebar() {
     const nextId = activeLessonContext?.id ?? null;
     if (nextId !== lastContextIdRef.current) {
       lastContextIdRef.current = nextId;
+      abortRef.current?.abort();
       if (activeLessonContext) {
         setSubjectFallback(activeLessonContext.subject);
       }
       setErrorMsg(null);
     }
   }, [activeLessonContext]);
+
+  useEffect(() => {
+    if (!isAISidebarOpen) {
+      abortRef.current?.abort();
+    }
+  }, [isAISidebarOpen]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if (isAISidebarOpen) {
@@ -91,13 +106,14 @@ export function AISidebar() {
   const sendQuestion = useCallback(
     async (questionText: string) => {
       const cleaned = questionText.trim();
-      if (!cleaned || loading) return;
+      if (!cleaned || loading || sendingRef.current) return;
 
       if (!hasApiKey) {
         setErrorMsg('Bạn chưa dán Gemini API Key. Hãy mở Tiến độ & Cài đặt để cấu hình khóa cá nhân.');
         return;
       }
 
+      sendingRef.current = true;
       setErrorMsg(null);
       setInput('');
       // Giới hạn lịch sử gửi đi tối đa 6 tin nhắn gần nhất (sliding window)
@@ -119,6 +135,7 @@ export function AISidebar() {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      let hasReceivedChunk = false;
 
       try {
         const result = await askTutorAIStream({
@@ -128,6 +145,7 @@ export function AISidebar() {
           question: cleaned,
           lessonContext: activeLessonContext,
           onChunk: (_delta, accumulated) => {
+            if (accumulated.trim().length > 0) hasReceivedChunk = true;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -162,11 +180,8 @@ export function AISidebar() {
         );
         recordStudyActivity();
       } catch (err) {
-        let hadContent = false;
         setMessages((prev) => {
-          const target = prev.find((m) => m.id === assistantId);
-          hadContent = Boolean(target?.content.trim());
-          if (!hadContent) {
+          if (!hasReceivedChunk) {
             return prev.filter((m) => m.id !== assistantId);
           }
           return prev.map((m) =>
@@ -185,14 +200,15 @@ export function AISidebar() {
               : m
           );
         });
-        if (!controller.signal.aborted && !hadContent) {
-          if (err instanceof GeminiClientError) {
-            setErrorMsg(err.message);
-          } else {
-            setErrorMsg('Không thể gửi câu hỏi lúc này. Vui lòng thử lại.');
-          }
+        if (!controller.signal.aborted && !hasReceivedChunk) {
+          setErrorMsg(
+            err instanceof GeminiClientError
+              ? err.message
+              : 'Không thể gửi câu hỏi lúc này. Vui lòng thử lại.'
+          );
         }
       } finally {
+        sendingRef.current = false;
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
@@ -205,7 +221,8 @@ export function AISidebar() {
 
   const handleContinueReply = useCallback(
     async (entry: SidebarChatEntry, idx: number) => {
-      if (loading || !hasApiKey) return;
+      if (loading || sendingRef.current || !hasApiKey) return;
+      sendingRef.current = true;
 
       const prevUser =
         entry.sourceQuestion ??
@@ -287,6 +304,7 @@ export function AISidebar() {
           );
         }
       } finally {
+        sendingRef.current = false;
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
@@ -498,9 +516,16 @@ export function AISidebar() {
                   ) : msg.content ? (
                     <MathMarkdown content={msg.content} isStreaming={isStreamingThis} />
                   ) : (
-                    <span className="text-sm text-[#6B7280] dark:text-[#94A3B8]">
-                      Đang soạn lời giải...
-                    </span>
+                    <div className="space-y-2 py-0.5 min-w-[160px]" aria-label="Đang soạn lời giải">
+                      <div className="inline-flex items-center gap-2 text-sm text-[#6B7280] dark:text-[#94A3B8]">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#4F46E5]" />
+                        <span>Đang trả lời...</span>
+                      </div>
+                      <div className="space-y-1.5 animate-pulse" aria-hidden="true">
+                        <div className="h-2.5 w-4/5 rounded bg-[#E5E7EB] dark:bg-white/10" />
+                        <div className="h-2.5 w-3/5 rounded bg-[#E5E7EB] dark:bg-white/10" />
+                      </div>
+                    </div>
                   )}
                   {msg.role === 'assistant' && msg.truncated && !isStreamingThis && (
                     <div className="mt-2.5 pt-2 border-t border-amber-200/70 dark:border-amber-500/25 flex flex-col gap-2 text-xs text-amber-800 dark:text-amber-200">

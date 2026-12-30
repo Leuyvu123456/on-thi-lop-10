@@ -54,7 +54,7 @@ function setCorsHeaders(res, allowedOrigin) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-goog-api-key');
   res.setHeader(
     'Access-Control-Expose-Headers',
-    'X-Model-Used, Retry-After, X-Worker-Colo, X-Error-Reason'
+    'X-Model-Used, Retry-After, X-Worker-Colo, X-Error-Reason, Server-Timing'
   );
   res.setHeader('Access-Control-Max-Age', '86400');
 }
@@ -67,6 +67,7 @@ function sendJsonError(res, status, message, reason, allowedOrigin, extraHeaders
   setCorsHeaders(res, allowedOrigin);
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
   if (reason) {
     res.setHeader('X-Error-Reason', reason);
   }
@@ -234,6 +235,11 @@ export default async function handler(req, res) {
   }
 
   const [, model, action] = actionMatch;
+  // Chặn model preview hoặc gemma-3-* phát sinh qua relay
+  if (/-preview\b/i.test(model) || /^gemma-3-/i.test(model)) {
+    sendJsonError(res, 400, 'Model không được hỗ trợ.', 'MODEL_NOT_ALLOWED', allowedOrigin);
+    return;
+  }
   const isStream = action === 'streamGenerateContent';
   const wantSse = isStream && parsedUrl.searchParams.get('alt') === 'sse';
   const upstreamUrl = `${GEMINI_ORIGIN}/v1beta/models/${model}:${action}${wantSse ? '?alt=sse' : ''}`;
@@ -302,6 +308,7 @@ export default async function handler(req, res) {
   });
 
   try {
+    const upstreamStart = Date.now();
     const upstream = await fetch(upstreamUrl, {
       method: 'POST',
       headers: {
@@ -311,6 +318,9 @@ export default async function handler(req, res) {
       body: bodyBuffer,
       signal: controller.signal,
     });
+    const upstreamMs = Math.max(0, Date.now() - upstreamStart);
+    const relayTtfbMs = Math.max(0, Date.now() - startedAt);
+    const serverTiming = `relay_ttfb;dur=${relayTtfbMs}, upstream;dur=${upstreamMs}`;
 
     if (wantSse) {
       clearTimeout(timeoutTimer);
@@ -319,7 +329,7 @@ export default async function handler(req, res) {
     if (!upstream.ok) {
       clearTimeout(timeoutTimer);
       const errMsg = await readUpstreamErrorMessage(upstream);
-      const extraHeaders = {};
+      const extraHeaders = { 'Server-Timing': serverTiming };
       const retryAfter = upstream.headers.get('retry-after');
       if (retryAfter) {
         extraHeaders['Retry-After'] = retryAfter;
@@ -341,15 +351,19 @@ export default async function handler(req, res) {
     setCorsHeaders(res, allowedOrigin);
     res.statusCode = upstream.status;
     res.setHeader('X-Model-Used', model);
+    res.setHeader('Server-Timing', serverTiming);
 
     const upstreamContentType = upstream.headers.get('content-type');
     if (wantSse || (upstreamContentType && upstreamContentType.includes('text/event-stream'))) {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Cache-Control', 'no-store, no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('X-Accel-Buffering', 'no');
-    } else if (upstreamContentType) {
-      res.setHeader('Content-Type', upstreamContentType);
+    } else {
+      res.setHeader('Cache-Control', 'no-store');
+      if (upstreamContentType) {
+        res.setHeader('Content-Type', upstreamContentType);
+      }
     }
 
     res.flushHeaders();

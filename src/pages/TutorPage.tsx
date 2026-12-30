@@ -56,7 +56,7 @@ interface ChatEntry extends TutorMessage {
 function getTruncationMessage(reason?: StreamTruncationReason, custom?: string): string {
   if (custom) return custom;
   if (reason === 'MAX_TOKENS') return 'Phản hồi tạm dừng do đạt giới hạn độ dài.';
-  if (reason === 'WATCHDOG_TIMEOUT') return 'Kết nối AI bị chững quá 5 giây nên đã tạm dừng.';
+  if (reason === 'WATCHDOG_TIMEOUT') return 'Kết nối AI bị chững giữa chừng nên đã tạm dừng.';
   return 'Phản hồi bị ngắt giữa chừng do lỗi kết nối mạng.';
 }
 
@@ -99,6 +99,7 @@ export function TutorPage() {
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const sendingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -122,13 +123,14 @@ export function TutorPage() {
 
   const sendQuestion = async (text: string, overrideWrongNote?: WrongNote | null) => {
     const cleaned = text.trim();
-    if (!cleaned || loading) return;
+    if (!cleaned || loading || sendingRef.current) return;
 
     if (!hasApiKey) {
       setError('Chưa có Gemini API Key. Hãy dán khóa cá nhân trong mục Cài đặt để hỏi Gia sư AI.');
       return;
     }
 
+    sendingRef.current = true;
     const activeWrong = overrideWrongNote !== undefined ? overrideWrongNote : selectedWrongNote;
     const targetSubject = activeWrong?.subject ?? subject;
 
@@ -158,6 +160,7 @@ export function TutorPage() {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    let hasReceivedChunk = false;
 
     try {
       const result = await askTutorAIStream({
@@ -168,6 +171,7 @@ export function TutorPage() {
         lessonContext: activeLessonContext,
         wrongQuestionContext: activeWrong ? noteToContext(activeWrong) : null,
         onChunk: (_delta, accumulated) => {
+          if (accumulated.trim().length > 0) hasReceivedChunk = true;
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId
@@ -202,11 +206,8 @@ export function TutorPage() {
       );
       recordStudyActivity();
     } catch (err) {
-      let hadContent = false;
       setMessages((prev) => {
-        const target = prev.find((m) => m.id === assistantId);
-        hadContent = Boolean(target?.content.trim());
-        if (!hadContent) {
+        if (!hasReceivedChunk) {
           return prev.filter((m) => m.id !== assistantId);
         }
         return prev.map((m) =>
@@ -225,14 +226,15 @@ export function TutorPage() {
             : m
         );
       });
-      if (!controller.signal.aborted && !hadContent) {
-        if (err instanceof GeminiClientError) {
-          setError(err.message);
-        } else {
-          setError('Không thể nhận câu trả lời lúc này. Vui lòng thử lại.');
-        }
+      if (!controller.signal.aborted && !hasReceivedChunk) {
+        setError(
+          err instanceof GeminiClientError
+            ? err.message
+            : 'Không thể nhận câu trả lời lúc này. Vui lòng thử lại.'
+        );
       }
     } finally {
+      sendingRef.current = false;
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
@@ -242,7 +244,8 @@ export function TutorPage() {
   };
 
   const handleContinueReply = async (entry: ChatEntry, idx: number) => {
-    if (loading || !hasApiKey) return;
+    if (loading || sendingRef.current || !hasApiKey) return;
+    sendingRef.current = true;
 
     const prevUser =
       entry.sourceQuestion ??
@@ -325,6 +328,7 @@ export function TutorPage() {
         );
       }
     } finally {
+      sendingRef.current = false;
       if (abortRef.current === controller) {
         abortRef.current = null;
       }
@@ -553,9 +557,15 @@ export function TutorPage() {
                         {msg.content ? (
                           <MathMarkdown content={msg.content} isStreaming={isStreamingThis} />
                         ) : (
-                          <div className="inline-flex items-center gap-2 text-sm text-[#4B5563] dark:text-[#94A3B8]">
-                            <Loader2 className="w-4 h-4 animate-spin text-[#4F46E5]" />
-                            <span>Gia sư đang phản hồi...</span>
+                          <div className="space-y-2 py-0.5 min-w-[160px]" aria-label="Đang trả lời">
+                            <div className="inline-flex items-center gap-2 text-sm text-[#4B5563] dark:text-[#94A3B8]">
+                              <Loader2 className="w-4 h-4 animate-spin text-[#4F46E5]" />
+                              <span>Đang trả lời...</span>
+                            </div>
+                            <div className="space-y-1.5 animate-pulse" aria-hidden="true">
+                              <div className="h-2.5 w-4/5 rounded bg-[#E5E7EB] dark:bg-white/10" />
+                              <div className="h-2.5 w-3/5 rounded bg-[#E5E7EB] dark:bg-white/10" />
+                            </div>
                           </div>
                         )}
                         {msg.truncated && !isStreamingThis && (

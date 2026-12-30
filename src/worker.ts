@@ -144,6 +144,8 @@ function resolveModels(env: Env): string[] {
   for (const item of list) {
     const trimmed = item.trim();
     if (!trimmed || seen.has(trimmed) || !MODEL_ID_RE.test(trimmed)) continue;
+    // Không cho phép cấu hình env làm phát sinh model preview hoặc gemma-3-*
+    if (/-preview\b/i.test(trimmed) || /^gemma-3-/i.test(trimmed)) continue;
     seen.add(trimmed);
     sanitized.push(trimmed);
   }
@@ -175,11 +177,39 @@ function corsHeaders(
   headers.set('Access-Control-Allow-Headers', 'Content-Type');
   headers.set(
     'Access-Control-Expose-Headers',
-    'X-Model-Used, Retry-After, X-Worker-Colo, X-Error-Reason'
+    'X-Model-Used, Retry-After, X-Worker-Colo, X-Error-Reason, Server-Timing'
   );
   headers.set('Access-Control-Max-Age', '86400');
   headers.set('X-Worker-Colo', workerColo);
   return headers;
+}
+
+function buildServerTiming(parts: {
+  workerStart: number;
+  upstreamMs?: number;
+  relayTtfbMs?: number;
+  upstreamServerTiming?: string | null;
+}): string {
+  const entries: string[] = [];
+  const totalMs = Math.max(0, Date.now() - parts.workerStart);
+  entries.push(`worker_total;dur=${totalMs}`);
+  if (typeof parts.relayTtfbMs === 'number') {
+    entries.push(`relay_ttfb;dur=${Math.max(0, parts.relayTtfbMs)}`);
+  }
+  if (typeof parts.upstreamMs === 'number') {
+    entries.push(`upstream;dur=${Math.max(0, parts.upstreamMs)}`);
+  }
+  if (parts.upstreamServerTiming?.trim()) {
+    const clean = parts.upstreamServerTiming.trim().slice(0, 120);
+    // Tránh trùng khóa nếu relay đã gửi sẵn upstream/relay_ttfb
+    for (const seg of clean.split(',')) {
+      const token = seg.trim();
+      if (!token) continue;
+      if (/^(worker_total|relay_ttfb|upstream)\b/i.test(token)) continue;
+      entries.push(token);
+    }
+  }
+  return entries.join(', ');
 }
 
 function defaultErrorStatus(status: number): string {
@@ -202,6 +232,7 @@ function jsonError(
 ): Response {
   const extraHeaders: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
     ...(options?.extraHeaders ?? {}),
   };
   if (options?.reason) {
@@ -390,6 +421,7 @@ async function readUpstreamErrorMessage(upstream: Response): Promise<string> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const workerStart = Date.now();
     const workerColo = getWorkerColo(request);
     const allowedOrigin = resolveCorsOrigin(request, env);
 
@@ -407,7 +439,9 @@ export default {
     }
 
     if (request.method !== 'POST') {
-      return jsonError(405, 'Method Not Allowed', allowedOrigin, workerColo);
+      return jsonError(405, 'Method Not Allowed', allowedOrigin, workerColo, {
+        extraHeaders: { 'Server-Timing': buildServerTiming({ workerStart }) },
+      });
     }
 
     if (request.headers.get('Origin') && !allowedOrigin) {
@@ -470,6 +504,9 @@ export default {
     let saw404 = false;
     let lastStatus = 503;
     let lastMessage = 'Tất cả model và API key đều đang tạm bận.';
+    let lastUpstreamMs: number | undefined;
+    let lastRelayTtfbMs: number | undefined;
+    let lastUpstreamTiming: string | null = null;
 
     for (const model of activeModels) {
       const requestBody = JSON.stringify(buildModelBody(payload, model));
@@ -496,6 +533,7 @@ export default {
         }
 
         let upstream: Response;
+        const attemptStart = Date.now();
 
         try {
           upstream = await fetch(endpoint, {
@@ -504,26 +542,42 @@ export default {
             body: requestBody,
           });
         } catch {
+          lastUpstreamMs = Math.max(0, Date.now() - attemptStart);
+          if (upstreamTarget.usingRelay) lastRelayTtfbMs = lastUpstreamMs;
           setCooldown(keyIndex, model, COOLDOWN_5XX_MS, '5xx');
           lastStatus = 503;
           lastMessage = `Lỗi kết nối tới model ${model}.`;
           continue;
         }
 
+        const attemptMs = Math.max(0, Date.now() - attemptStart);
+        lastUpstreamMs = attemptMs;
+        lastRelayTtfbMs = upstreamTarget.usingRelay ? attemptMs : undefined;
+        lastUpstreamTiming = upstream.headers.get('Server-Timing');
+
         if (upstream.ok) {
+          const serverTiming = buildServerTiming({
+            workerStart,
+            upstreamMs: attemptMs,
+            relayTtfbMs: lastRelayTtfbMs,
+            upstreamServerTiming: lastUpstreamTiming,
+          });
           if (wantStream) {
             const headers = corsHeaders(allowedOrigin, workerColo, {
               'Content-Type': 'text/event-stream; charset=utf-8',
-              'Cache-Control': 'no-cache, no-transform',
+              'Cache-Control': 'no-store, no-cache, no-transform',
               Connection: 'keep-alive',
               'X-Model-Used': model,
+              'Server-Timing': serverTiming,
             });
             return new Response(upstream.body, { status: 200, headers });
           }
 
           const headers = corsHeaders(allowedOrigin, workerColo, {
             'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
             'X-Model-Used': model,
+            'Server-Timing': serverTiming,
           });
           return new Response(upstream.body, { status: 200, headers });
         }
@@ -535,6 +589,14 @@ export default {
           return jsonError(400, errMsg, allowedOrigin, workerColo, {
             errorStatus: 'FAILED_PRECONDITION',
             reason: 'LOCATION_NOT_SUPPORTED',
+            extraHeaders: {
+              'Server-Timing': buildServerTiming({
+                workerStart,
+                upstreamMs: lastUpstreamMs,
+                relayTtfbMs: lastRelayTtfbMs,
+                upstreamServerTiming: lastUpstreamTiming,
+              }),
+            },
           });
         }
 
@@ -572,6 +634,13 @@ export default {
       }
     }
 
+    const finalTimingHeader = buildServerTiming({
+      workerStart,
+      upstreamMs: lastUpstreamMs,
+      relayTtfbMs: lastRelayTtfbMs,
+      upstreamServerTiming: lastUpstreamTiming,
+    });
+
     if (saw429) {
       const retryAfterSec = earliest429CooldownRemainingSec(keys.length, activeModels);
       return jsonError(
@@ -581,7 +650,10 @@ export default {
         workerColo,
         {
           reason: 'RATE_LIMITED',
-          extraHeaders: { 'Retry-After': String(retryAfterSec) },
+          extraHeaders: {
+            'Retry-After': String(retryAfterSec),
+            'Server-Timing': finalTimingHeader,
+          },
         }
       );
     }
@@ -592,12 +664,16 @@ export default {
         'Không có model khả dụng trong cấu hình proxy (404).',
         allowedOrigin,
         workerColo,
-        { reason: 'MODEL_NOT_FOUND' }
+        {
+          reason: 'MODEL_NOT_FOUND',
+          extraHeaders: { 'Server-Timing': finalTimingHeader },
+        }
       );
     }
 
     return jsonError(lastStatus, lastMessage, allowedOrigin, workerColo, {
       reason: lastStatus === 404 ? 'MODEL_NOT_FOUND' : 'UPSTREAM_ERROR',
+      extraHeaders: { 'Server-Timing': finalTimingHeader },
     });
   },
 };

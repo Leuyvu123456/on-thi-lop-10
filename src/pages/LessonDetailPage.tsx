@@ -185,11 +185,13 @@ export function LessonDetailPage() {
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
   const handleLoadWithAI = async () => {
+    if (aiLoading) return;
     if (!hasApiKey) {
       showToast('Hãy dán Gemini API Key trong Tiến độ & Cài đặt trước.', 'error');
       navigate('/settings');
       return;
     }
+    abortRef.current?.abort();
     setAiLoading(true);
     setAiError(null);
     const controller = new AbortController();
@@ -197,17 +199,21 @@ export function LessonDetailPage() {
 
     try {
       const result = await enrichTopicWithAI(settings.geminiApiKey, topic, controller.signal);
+      if (controller.signal.aborted) return;
       saveAIEnrichment(result);
       showToast('Đã tải nội dung bài học theo SGK bằng AI.', 'success');
     } catch (err) {
+      if (controller.signal.aborted) return;
       setAiError(
         err instanceof GeminiClientError
           ? err.message
           : 'Không thể tải nội dung AI lúc này. Vui lòng thử lại.'
       );
     } finally {
-      setAiLoading(false);
-      abortRef.current = null;
+      if (abortRef.current === controller) {
+        setAiLoading(false);
+        abortRef.current = null;
+      }
     }
   };
 
