@@ -224,11 +224,17 @@ interface GeminiGenerateResponse {
     message?: string;
     status?: string;
     code?: number;
+    reason?: string;
+    colo?: string;
   };
 }
 
 export class GeminiClientError extends Error {
-  constructor(message: string, public readonly status?: number) {
+  constructor(
+    message: string,
+    public readonly status?: number,
+    public readonly reason?: string
+  ) {
     super(message);
     this.name = 'GeminiClientError';
   }
@@ -312,7 +318,20 @@ function isInvalidKeyError(status: number, message?: string): boolean {
   return false;
 }
 
-function translateHttpError(status: number, serverMessage?: string): string {
+function isLocationNotSupportedError(response: Response, data: GeminiGenerateResponse): boolean {
+  if (response.status !== 400) return false;
+  if (response.headers.get('X-Error-Reason') === 'LOCATION_NOT_SUPPORTED') return true;
+  if (data.error?.reason === 'LOCATION_NOT_SUPPORTED') return true;
+  return /user location is not supported/i.test(data.error?.message ?? '');
+}
+
+function translateHttpError(status: number, serverMessage?: string, reason?: string): string {
+  if (
+    reason === 'LOCATION_NOT_SUPPORTED' ||
+    (status === 400 && /user location is not supported/i.test(serverMessage ?? ''))
+  ) {
+    return 'Tuyến máy chủ proxy không được hỗ trợ tại vùng hiện tại. Đang chuyển sang phương thức dự phòng...';
+  }
   if (status === 400 && /api[_ ]?key/i.test(serverMessage ?? '')) {
     return 'Gemini API Key chưa đúng định dạng. Vui lòng kiểm tra lại trong mục Cài đặt.';
   }
@@ -564,6 +583,14 @@ async function requestSingleModel(params: {
 
     if (!response.ok) {
       const serverMsg = data.error?.message;
+      const errReason = response.headers.get('X-Error-Reason') || data.error?.reason;
+      if (isLocationNotSupportedError(response, data)) {
+        throw new GeminiClientError(
+          translateHttpError(response.status, serverMsg, 'LOCATION_NOT_SUPPORTED'),
+          response.status,
+          'LOCATION_NOT_SUPPORTED'
+        );
+      }
       // Nếu Gemini 3.x từ chối tham số thinkingConfig -> thử lại 1 lần không kèm thinkingConfig trên chính model đó
       if (
         response.status === 400 &&
@@ -578,8 +605,9 @@ async function requestSingleModel(params: {
         });
       }
       throw new GeminiClientError(
-        translateHttpError(response.status, serverMsg),
-        response.status
+        translateHttpError(response.status, serverMsg, errReason),
+        response.status,
+        errReason
       );
     }
 
@@ -739,6 +767,14 @@ async function streamSingleModel(params: {
     if (!response.ok) {
       const data = (await response.json().catch(() => ({}))) as GeminiGenerateResponse;
       const serverMsg = data.error?.message;
+      const errReason = response.headers.get('X-Error-Reason') || data.error?.reason;
+      if (isLocationNotSupportedError(response, data)) {
+        throw new GeminiClientError(
+          translateHttpError(response.status, serverMsg, 'LOCATION_NOT_SUPPORTED'),
+          response.status,
+          'LOCATION_NOT_SUPPORTED'
+        );
+      }
       if (
         response.status === 400 &&
         params.includeThinkingConfig !== false &&
@@ -752,7 +788,11 @@ async function streamSingleModel(params: {
           includeThinkingConfig: false,
         });
       }
-      throw new GeminiClientError(translateHttpError(response.status, serverMsg), response.status);
+      throw new GeminiClientError(
+        translateHttpError(response.status, serverMsg, errReason),
+        response.status,
+        errReason
+      );
     }
 
     resolvedModel = response.headers.get('X-Model-Used') || params.model;
@@ -975,8 +1015,11 @@ async function callWithFallback(params: {
         quotaError = geminiErr;
       }
 
-      // Sai API key -> dừng ngay, không fallback lãng phí lượt
-      if (geminiErr.status && isInvalidKeyError(geminiErr.status, geminiErr.message)) {
+      // Sai API key hoặc bị chặn vùng trực tiếp -> dừng ngay, không fallback model lãng phí lượt
+      if (
+        geminiErr.reason === 'LOCATION_NOT_SUPPORTED' ||
+        (geminiErr.status && isInvalidKeyError(geminiErr.status, geminiErr.message))
+      ) {
         throw geminiErr;
       }
 
@@ -1133,6 +1176,23 @@ async function streamWithFallback(params: {
         geminiErr.status &&
         isInvalidKeyError(geminiErr.status, geminiErr.message)
       ) {
+        if (accumulatedAll.trim()) {
+          return {
+            text: accumulatedAll,
+            modelUsed: lastModelUsed,
+            truncated: true,
+            truncationReason: 'NETWORK',
+            errorMessage: geminiErr.message,
+          };
+        }
+        throw geminiErr;
+      }
+
+      // Lỗi vùng từ proxy -> bỏ qua retry proxy, chuyển thẳng sang BYOK (nếu có) hoặc throw về dữ liệu mẫu
+      if (geminiErr.reason === 'LOCATION_NOT_SUPPORTED') {
+        if (attempt.useProxy && byokKey) {
+          continue;
+        }
         if (accumulatedAll.trim()) {
           return {
             text: accumulatedAll,

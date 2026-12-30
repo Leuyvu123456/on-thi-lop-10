@@ -1,5 +1,7 @@
 // Cloudflare Worker API proxy for on-thi-lop-10 (no external dependencies, pure Web APIs)
-// Secrets: npx wrangler secret put GEMINI_KEYS  -> JSON array e.g. ["key1","key2"]
+// Secrets:
+//   npx wrangler secret put GEMINI_KEYS  -> JSON array e.g. ["key1","key2"]
+//   npx wrangler secret put RELAY_TOKEN  -> (optional) Bearer token sent only to RELAY_BASE_URL
 
 const MODELS = [
   'gemini-3.5-flash',
@@ -37,6 +39,8 @@ interface Env {
   GEMINI_KEYS: string;
   ALLOWED_ORIGIN?: string;
   MODELS?: string;
+  RELAY_BASE_URL?: string;
+  RELAY_TOKEN?: string;
 }
 
 interface WorkerRequestPayload {
@@ -50,6 +54,12 @@ interface WorkerRequestPayload {
   stream?: boolean;
 }
 
+interface UpstreamTarget {
+  baseUrl: string;
+  usingRelay: boolean;
+  relayToken: string;
+}
+
 // Per-isolate round-robin cursor & cooldown keyed by `${keyIndex}:${model}`
 let keyCursor = 0;
 const cooldownUntil = new Map<string, CooldownEntry>();
@@ -61,6 +71,38 @@ function getWorkerColo(request: Request): string {
 
 function isLocationBlockedError(status: number, message: string): boolean {
   return status === 400 && LOCATION_BLOCKED_RE.test(message);
+}
+
+function resolveUpstreamTarget(env: Env): UpstreamTarget {
+  const raw = env.RELAY_BASE_URL?.trim();
+  if (!raw) {
+    return { baseUrl: GEMINI_API_BASE, usingRelay: false, relayToken: '' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { baseUrl: GEMINI_API_BASE, usingRelay: false, relayToken: '' };
+  }
+
+  const isLocalHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  if (parsed.protocol !== 'https:' && !isLocalHttp) {
+    return { baseUrl: GEMINI_API_BASE, usingRelay: false, relayToken: '' };
+  }
+
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const normalizedPath = cleanPath ? cleanPath : '/v1beta/models';
+  const baseUrl = `${parsed.origin}${normalizedPath}`;
+  const relayToken = env.RELAY_TOKEN?.trim() ?? '';
+
+  return {
+    baseUrl,
+    usingRelay: true,
+    relayToken,
+  };
 }
 
 function parseKeys(raw: string | undefined): string[] {
@@ -419,6 +461,7 @@ export default {
 
     const wantStream = Boolean(payload.stream);
     const activeModels = orderModels(resolveModels(env), payload.model);
+    const upstreamTarget = resolveUpstreamTarget(env);
     const now = Date.now();
     const startCursor = keyCursor % keys.length;
     keyCursor = (keyCursor + 1) % keys.length;
@@ -431,8 +474,8 @@ export default {
     for (const model of activeModels) {
       const requestBody = JSON.stringify(buildModelBody(payload, model));
       const endpoint = wantStream
-        ? `${GEMINI_API_BASE}/${model}:streamGenerateContent?alt=sse`
-        : `${GEMINI_API_BASE}/${model}:generateContent`;
+        ? `${upstreamTarget.baseUrl}/${model}:streamGenerateContent?alt=sse`
+        : `${upstreamTarget.baseUrl}/${model}:generateContent`;
 
       for (let offset = 0; offset < keys.length; offset += 1) {
         const keyIndex = (startCursor + offset) % keys.length;
@@ -444,15 +487,20 @@ export default {
         }
 
         const apiKey = keys[keyIndex];
+        const upstreamHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        };
+        if (upstreamTarget.usingRelay && upstreamTarget.relayToken) {
+          upstreamHeaders.Authorization = `Bearer ${upstreamTarget.relayToken}`;
+        }
+
         let upstream: Response;
 
         try {
           upstream = await fetch(endpoint, {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': apiKey,
-            },
+            headers: upstreamHeaders,
             body: requestBody,
           });
         } catch {
@@ -482,7 +530,7 @@ export default {
 
         const errMsg = await readUpstreamErrorMessage(upstream);
 
-        // Fast-fail cho lỗi vùng egress Cloudflare: KHÔNG xoay key/model, KHÔNG đặt cooldown
+        // Fast-fail cho lỗi vùng egress: KHÔNG xoay key/model, KHÔNG đặt cooldown
         if (isLocationBlockedError(upstream.status, errMsg)) {
           return jsonError(400, errMsg, allowedOrigin, workerColo, {
             errorStatus: 'FAILED_PRECONDITION',
@@ -510,7 +558,6 @@ export default {
 
         if (upstream.status === 404) {
           saw404 = true;
-          // 404 do model không hỗ trợ trên v1beta/key: tách riêng khỏi 429 để không đốt cooldown dây chuyền
           setCooldown(keyIndex, model, COOLDOWN_404_MS, '404');
           continue;
         }
