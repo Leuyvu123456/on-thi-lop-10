@@ -81,6 +81,7 @@ import {
 import { idbAddTrapLog, idbClearTrapLogs, idbLoadTrapLogs } from '../utils/idb';
 import { playSfx, setSfxEnabled } from '../utils/sfx';
 import { AchievementCardPayload } from '../utils/cardExporter';
+import { isProxyConfigured } from '../utils/gemini';
 import { AchievementShareModal } from '../components/AchievementShareModal';
 
 export type ToastTone = 'info' | 'success' | 'error';
@@ -1477,7 +1478,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       updateSettings,
       toggleTheme,
       toggleSfx,
-      hasApiKey: settings.geminiApiKey.trim().length > 0,
+      hasApiKey: settings.geminiApiKey.trim().length > 0 || isProxyConfigured(),
       exportBackup,
       importBackup,
       resetProgress,

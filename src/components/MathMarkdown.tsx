@@ -11,7 +11,8 @@ interface MathMarkdownProps {
   compact?: boolean;
 }
 
-const STREAM_THROTTLE_MS = 60;
+const STREAM_MIN_INTERVAL_MS = 60;
+const STREAM_FLUSH_INTERVAL_MS = 120;
 
 // Module-level plugin arrays so ReactMarkdown never re-initializes remark/rehype pipelines
 const REMARK_PLUGINS = [
@@ -98,6 +99,47 @@ interface SplitMathResult {
   pendingText: string;
 }
 
+function findUnclosedFenceStart(text: string): number {
+  const fenceRe = /^(`{3,}|~{3,})[^\r\n]*/gm;
+  let openChar = '';
+  let openLen = 0;
+  let openIndex = -1;
+  let match: RegExpExecArray | null;
+
+  while ((match = fenceRe.exec(text)) !== null) {
+    const marker = match[1];
+    const ch = marker[0];
+    const len = marker.length;
+    if (!openChar) {
+      openChar = ch;
+      openLen = len;
+      openIndex = match.index;
+    } else if (ch === openChar && len >= openLen && match[0].trim() === marker) {
+      openChar = '';
+      openLen = 0;
+      openIndex = -1;
+    }
+  }
+  return openIndex;
+}
+
+function findUnclosedInlineCodeStart(text: string): number {
+  const positions: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '\\' && text[i + 1] === '`') {
+      i += 1;
+      continue;
+    }
+    if (text[i] === '`') {
+      positions.push(i);
+    }
+  }
+  if (positions.length % 2 === 1) {
+    return positions[positions.length - 1];
+  }
+  return -1;
+}
+
 function findUnclosedMathStart(text: string): number {
   const candidates: number[] = [];
 
@@ -146,6 +188,12 @@ function findUnclosedMathStart(text: string): number {
   }
   if (singleDollarPositions.length % 2 === 1) {
     candidates.push(singleDollarPositions[singleDollarPositions.length - 1]);
+  }
+
+  // 5. Kiểm tra dấu ` inline chưa đóng
+  const unclosedInlineCode = findUnclosedInlineCodeStart(text);
+  if (unclosedInlineCode !== -1) {
+    candidates.push(unclosedInlineCode);
   }
 
   if (candidates.length === 0) return -1;
@@ -197,7 +245,19 @@ function splitMathForStreaming(
 ): SplitMathResult {
   if (!raw) return { safeMarkdown: '', pendingText: '' };
 
-  // 1. Protect fenced code blocks and inline code spans before touching LaTeX/math delimiters
+  // 0. While streaming, isolate any trailing unclosed fenced code block (``` or ~~~) FIRST
+  //    so LaTeX/math repair never corrupts partially streamed code blocks
+  let workingRaw = raw;
+  let unclosedFenceTail = '';
+  if (isStreaming) {
+    const unclosedFenceIdx = findUnclosedFenceStart(workingRaw);
+    if (unclosedFenceIdx !== -1) {
+      unclosedFenceTail = workingRaw.slice(unclosedFenceIdx);
+      workingRaw = workingRaw.slice(0, unclosedFenceIdx);
+    }
+  }
+
+  // 1. Protect completed fenced code blocks and inline code spans before touching LaTeX/math delimiters
   const codePlaceholders: string[] = [];
   const protect = (match: string): string => {
     const token = `\uE000CODE_${codePlaceholders.length}\uE001`;
@@ -205,7 +265,7 @@ function splitMathForStreaming(
     return token;
   };
 
-  let text = raw.replace(/```[\s\S]*?```|`[^`\n]+`/g, protect);
+  let text = workingRaw.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`/g, protect);
 
   // 2. Repair escaped LaTeX commands and broken control characters from JSON / AI output
   text = repairEscapedLatex(text);
@@ -236,8 +296,8 @@ function splitMathForStreaming(
     return token;
   });
 
-  // 6. While streaming, isolate any trailing unclosed math segment ($$, $, \[, \() as plain text
-  //    so KaTeX never receives half-typed LaTeX that could freeze Chrome
+  // 6. While streaming, isolate any trailing unclosed math or inline-code segment ($$, $, \[, \(, `)
+  //    as plain text so KaTeX and ReactMarkdown never receive half-typed delimiters
   let pendingText = '';
   if (isStreaming) {
     const unclosedStart = findUnclosedMathStart(text);
@@ -273,7 +333,7 @@ function splitMathForStreaming(
 
   return {
     safeMarkdown: restorePlaceholders(text),
-    pendingText: restorePlaceholders(pendingText),
+    pendingText: `${restorePlaceholders(pendingText)}${unclosedFenceTail}`,
   };
 }
 
@@ -409,11 +469,18 @@ export function stripMathToPlainText(raw: string): string {
   return out;
 }
 
-function useThrottledValue<T>(value: T, active: boolean, intervalMs: number): T {
-  const [throttled, setThrottled] = useState(value);
+function hasCompletedBlockBoundary(prevText: string, nextText: string): boolean {
+  if (nextText.length <= prevText.length) return false;
+  const added = nextText.slice(prevText.length);
+  return added.includes('\n\n') || added.includes('$$') || added.includes('```') || added.includes('~~~');
+}
+
+function useStreamBufferedValue(value: string, active: boolean): string {
+  const [buffered, setBuffered] = useState(value);
   const lastUpdatedRef = useRef<number>(0);
   const pendingRef = useRef<number | null>(null);
   const latestRef = useRef(value);
+  const shownRef = useRef(value);
   latestRef.current = value;
 
   useEffect(() => {
@@ -423,31 +490,39 @@ function useThrottledValue<T>(value: T, active: boolean, intervalMs: number): T 
         pendingRef.current = null;
       }
       lastUpdatedRef.current = performance.now();
-      setThrottled(value);
+      shownRef.current = value;
+      setBuffered(value);
       return;
     }
 
     const now = performance.now();
     const elapsed = now - lastUpdatedRef.current;
+    const hitBlockBoundary = hasCompletedBlockBoundary(shownRef.current, value);
+    const dueNow =
+      elapsed >= STREAM_FLUSH_INTERVAL_MS ||
+      (hitBlockBoundary && elapsed >= STREAM_MIN_INTERVAL_MS);
 
-    if (elapsed >= intervalMs) {
+    if (dueNow) {
       if (pendingRef.current !== null) {
         window.clearTimeout(pendingRef.current);
         pendingRef.current = null;
       }
       lastUpdatedRef.current = now;
-      setThrottled(value);
+      shownRef.current = value;
+      setBuffered(value);
       return;
     }
 
     if (pendingRef.current === null) {
+      const waitMs = Math.max(16, STREAM_FLUSH_INTERVAL_MS - elapsed);
       pendingRef.current = window.setTimeout(() => {
         pendingRef.current = null;
         lastUpdatedRef.current = performance.now();
-        setThrottled(latestRef.current);
-      }, intervalMs - elapsed);
+        shownRef.current = latestRef.current;
+        setBuffered(latestRef.current);
+      }, waitMs);
     }
-  }, [value, active, intervalMs]);
+  }, [value, active]);
 
   useEffect(() => {
     return () => {
@@ -458,7 +533,7 @@ function useThrottledValue<T>(value: T, active: boolean, intervalMs: number): T 
     };
   }, []);
 
-  return throttled;
+  return active ? buffered : value;
 }
 
 export const MathMarkdown = memo(function MathMarkdown({
@@ -467,7 +542,7 @@ export const MathMarkdown = memo(function MathMarkdown({
   isStreaming = false,
   compact = false,
 }: MathMarkdownProps) {
-  const effectiveContent = useThrottledValue(content, isStreaming, STREAM_THROTTLE_MS);
+  const effectiveContent = useStreamBufferedValue(content, isStreaming);
 
   const { safeMarkdown, pendingText } = useMemo(
     () => splitMathForStreaming(effectiveContent, isStreaming, compact),

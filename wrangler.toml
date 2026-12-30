@@ -1,0 +1,11 @@
+name = "onthi10-gemini-proxy"
+main = "src/worker.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+ALLOWED_ORIGIN = "https://leuyvu123456.github.io"
+MODELS = "gemini-3-flash-preview,gemini-3.1-flash-lite-preview,gemma-3-27b-it,gemma-3-12b-it"
+
+# Nạp danh sách API key (JSON array string) bằng lệnh:
+# npx wrangler secret put GEMINI_KEYS
+# Ví dụ giá trị: ["AIza...key1","AIza...key2"]

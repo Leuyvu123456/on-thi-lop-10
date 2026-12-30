@@ -24,11 +24,17 @@ export type SupportedModelId = (typeof MODEL_FALLBACK_CHAIN)[number];
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const AI_PROXY_URL = (import.meta.env.VITE_AI_PROXY_URL ?? '').trim().replace(/\/+$/, '');
 const REQUEST_TIMEOUT_MS = 12000;
 const STREAM_WATCHDOG_MS = 5000;
+const SSE_COALESCE_MS = 50;
 const DEFAULT_CHAT_MAX_OUTPUT_TOKENS = 8192;
 const MAX_CHAT_HISTORY_MESSAGES = 6;
 const FALLBACK_STATUS_CODES = new Set([400, 404, 429, 500, 502, 503, 504]);
+
+export function isProxyConfigured(): boolean {
+  return AI_PROXY_URL.length > 0;
+}
 
 // Hàng đợi kiểm soát đồng thời (concurrency = 1) để tránh bắn song song gây lỗi 429
 let generationChain: Promise<unknown> = Promise.resolve();
@@ -515,8 +521,9 @@ async function requestSingleModel(params: {
   maxOutputTokens?: number;
   thinkingLevel?: ThinkingLevel;
   includeThinkingConfig?: boolean;
+  useProxy?: boolean;
   signal?: AbortSignal;
-}): Promise<string> {
+}): Promise<{ text: string; modelUsed: string }> {
   const linked = createLinkedAbort(params.signal, REQUEST_TIMEOUT_MS);
   if (params.signal?.aborted) {
     linked.cleanup();
@@ -535,11 +542,21 @@ async function requestSingleModel(params: {
       includeThinkingConfig: params.includeThinkingConfig,
     });
 
-    const endpoint = `${GEMINI_API_BASE}/${params.model}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+    const isProxy = Boolean(params.useProxy && AI_PROXY_URL);
+    const trimmedKey = params.apiKey.trim();
+    const endpoint = isProxy
+      ? AI_PROXY_URL
+      : `${GEMINI_API_BASE}/${params.model}:generateContent`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (!isProxy && trimmedKey) {
+      headers['x-goog-api-key'] = trimmedKey;
+    }
+    const payload = isProxy ? { ...body, model: params.model, stream: false } : body;
+
     const response = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      headers,
+      body: JSON.stringify(payload),
       signal: linked.controller.signal,
     });
 
@@ -570,7 +587,8 @@ async function requestSingleModel(params: {
     if (!text) {
       throw new GeminiClientError('AI chưa trả về nội dung.', 502);
     }
-    return text;
+    const modelUsed = response.headers.get('X-Model-Used') || params.model;
+    return { text, modelUsed };
   } catch (err) {
     if (err instanceof GeminiClientError) throw err;
     if (linked.didTimeout()) {
@@ -590,6 +608,7 @@ async function requestSingleModel(params: {
 
 interface SingleStreamOutcome {
   text: string;
+  modelUsed: string;
   finishReason?: string;
   truncated: boolean;
   truncationReason?: StreamTruncationReason;
@@ -616,6 +635,7 @@ async function streamSingleModel(params: {
   maxOutputTokens?: number;
   thinkingLevel?: ThinkingLevel;
   includeThinkingConfig?: boolean;
+  useProxy?: boolean;
   onChunk: (delta: string, accumulated: string) => void;
   signal?: AbortSignal;
 }): Promise<SingleStreamOutcome> {
@@ -626,12 +646,50 @@ async function streamSingleModel(params: {
   }
 
   let accumulated = '';
+  let pendingDelta = '';
+  let flushTimer: number | null = null;
+  let lastEmitAt = 0;
   let receivedFirstChunk = false;
   let finishReason: string | undefined;
   let streamDone = false;
   let watchdogTimer: number | null = null;
   let watchdogTimedOut = false;
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let resolvedModel = params.model;
+
+  const clearFlushTimer = () => {
+    if (flushTimer !== null) {
+      window.clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+  };
+
+  const flushChunk = () => {
+    clearFlushTimer();
+    if (!pendingDelta) return;
+    const chunk = pendingDelta;
+    pendingDelta = '';
+    lastEmitAt = performance.now();
+    params.onChunk(chunk, accumulated);
+  };
+
+  const scheduleFlush = (delta: string) => {
+    pendingDelta += delta;
+    const now = performance.now();
+    const isNaturalBoundary =
+      delta.includes('\n\n') ||
+      delta.includes('```') ||
+      delta.includes('$$');
+
+    if (isNaturalBoundary || now - lastEmitAt >= SSE_COALESCE_MS) {
+      flushChunk();
+      return;
+    }
+
+    if (flushTimer === null) {
+      flushTimer = window.setTimeout(flushChunk, Math.max(12, SSE_COALESCE_MS - (now - lastEmitAt)));
+    }
+  };
 
   const clearWatchdog = () => {
     if (watchdogTimer !== null) {
@@ -660,11 +718,21 @@ async function streamSingleModel(params: {
       includeThinkingConfig: params.includeThinkingConfig,
     });
 
-    const endpoint = `${GEMINI_API_BASE}/${params.model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(params.apiKey)}`;
+    const isProxy = Boolean(params.useProxy && AI_PROXY_URL);
+    const trimmedKey = params.apiKey.trim();
+    const endpoint = isProxy
+      ? AI_PROXY_URL
+      : `${GEMINI_API_BASE}/${params.model}:streamGenerateContent?alt=sse`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (!isProxy && trimmedKey) {
+      headers['x-goog-api-key'] = trimmedKey;
+    }
+    const payload = isProxy ? { ...body, model: params.model, stream: true } : body;
+
     const response = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      headers,
+      body: JSON.stringify(payload),
       signal: linked.controller.signal,
     });
 
@@ -687,6 +755,8 @@ async function streamSingleModel(params: {
       throw new GeminiClientError(translateHttpError(response.status, serverMsg), response.status);
     }
 
+    resolvedModel = response.headers.get('X-Model-Used') || params.model;
+
     if (!response.body) {
       throw new GeminiClientError('Trình duyệt không hỗ trợ đọc luồng phản hồi.', 502);
     }
@@ -698,10 +768,10 @@ async function streamSingleModel(params: {
     const processLine = (line: string) => {
       const trimmed = line.trim();
       if (!trimmed.startsWith('data:')) return;
-      const payload = trimmed.slice(5).trim();
-      if (!payload || payload === '[DONE]') return;
+      const rawPayload = trimmed.slice(5).trim();
+      if (!rawPayload || rawPayload === '[DONE]') return;
       try {
-        const parsed = JSON.parse(payload) as GeminiGenerateResponse & { text?: string };
+        const parsed = JSON.parse(rawPayload) as GeminiGenerateResponse & { text?: string };
         const chunkReason = extractFinishReason(parsed);
         if (chunkReason) {
           finishReason = chunkReason;
@@ -716,13 +786,12 @@ async function streamSingleModel(params: {
         // Reset Watchdog 5 giây mỗi khi có ký tự mới
         resetWatchdog();
         accumulated += delta;
-        params.onChunk(delta, accumulated);
+        scheduleFlush(delta);
       } catch {
         // Bỏ qua chunk SSE lỗi/chưa hoàn chỉnh để không làm đứt luồng
       }
     };
 
-    // Chuyển sang Watchdog 5s ngay khi đã mở được stream sau header phản hồi
     while (true) {
       const { value, done } = await reader.read();
       if (done) {
@@ -745,6 +814,8 @@ async function streamSingleModel(params: {
       }
     }
 
+    flushChunk();
+
     if (!accumulated.trim()) {
       throw new GeminiClientError('AI chưa trả về nội dung.', 502);
     }
@@ -752,15 +823,18 @@ async function streamSingleModel(params: {
     const hitMaxTokens = finishReason === 'MAX_TOKENS';
     return {
       text: accumulated,
+      modelUsed: resolvedModel,
       finishReason,
       truncated: hitMaxTokens,
       truncationReason: hitMaxTokens ? 'MAX_TOKENS' : undefined,
     };
   } catch (err) {
+    flushChunk();
     if (err instanceof GeminiClientError) {
       if (receivedFirstChunk && params.signal?.aborted) {
         return {
           text: accumulated,
+          modelUsed: resolvedModel,
           finishReason,
           truncated: false,
         };
@@ -770,7 +844,7 @@ async function streamSingleModel(params: {
 
     if (watchdogTimedOut) {
       throw new StreamStallError(
-        `Model ${params.model} bị đứng luồng quá 5 giây.`,
+        `Model ${resolvedModel} bị đứng luồng quá 5 giây.`,
         504,
         accumulated,
         'WATCHDOG_TIMEOUT'
@@ -778,13 +852,14 @@ async function streamSingleModel(params: {
     }
 
     if (linked.didTimeout()) {
-      throw new GeminiClientError(`Model ${params.model} quá thời gian chờ (>12s).`, 504);
+      throw new GeminiClientError(`Model ${resolvedModel} quá thời gian chờ (>12s).`, 504);
     }
 
     if (params.signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
       if (receivedFirstChunk) {
         return {
           text: accumulated,
+          modelUsed: resolvedModel,
           finishReason,
           truncated: false,
         };
@@ -806,6 +881,7 @@ async function streamSingleModel(params: {
       503
     );
   } finally {
+    clearFlushTimer();
     clearWatchdog();
     if (!streamDone && reader) {
       void reader.cancel().catch(() => undefined);
@@ -822,10 +898,13 @@ async function callWithFallback(params: {
   temperature?: number;
   maxOutputTokens?: number;
   thinkingLevel?: ThinkingLevel;
+  preferDirectKey?: boolean;
   signal?: AbortSignal;
 }): Promise<{ text: string; modelUsed: string }> {
-  const key = params.apiKey.trim();
-  if (!key) {
+  const byokKey = params.apiKey.trim();
+  const useProxy = isProxyConfigured() && !params.preferDirectKey;
+
+  if (!useProxy && !byokKey) {
     throw new GeminiClientError(
       'Chưa có Gemini API Key. Hãy dán khóa cá nhân trong mục Cài đặt để dùng tính năng AI.'
     );
@@ -834,6 +913,35 @@ async function callWithFallback(params: {
   let lastError: GeminiClientError | null = null;
   let quotaError: GeminiClientError | null = null;
 
+  // 1. Ưu tiên Worker proxy (Worker tự xoay vòng GEMINI_KEYS + cooldown theo (key, model))
+  if (useProxy) {
+    try {
+      return await requestSingleModel({
+        model: MODEL_FALLBACK_CHAIN[0],
+        apiKey: '',
+        input: params.input,
+        systemInstruction: params.systemInstruction,
+        jsonSchema: params.jsonSchema,
+        temperature: params.temperature,
+        maxOutputTokens: params.maxOutputTokens,
+        thinkingLevel: params.thinkingLevel,
+        useProxy: true,
+        signal: params.signal,
+      });
+    } catch (err) {
+      const geminiErr =
+        err instanceof GeminiClientError
+          ? err
+          : new GeminiClientError('Không thể kết nối tới AI proxy.', 503);
+      lastError = geminiErr;
+      if (params.signal?.aborted) throw geminiErr;
+      if (geminiErr.status === 429) quotaError = geminiErr;
+      // Không có key BYOK cá nhân -> ném lỗi (giữ nguyên status 429 để UI tự fallback dữ liệu mẫu)
+      if (!byokKey) throw geminiErr;
+    }
+  }
+
+  // 2. Fallback sang BYOK key (localStorage) nếu proxy 429/lỗi hoặc chưa cấu hình proxy
   for (let i = 0; i < MODEL_FALLBACK_CHAIN.length; i += 1) {
     const model = MODEL_FALLBACK_CHAIN[i];
     if (params.signal?.aborted) {
@@ -841,9 +949,9 @@ async function callWithFallback(params: {
     }
 
     try {
-      const text = await requestSingleModel({
+      return await requestSingleModel({
         model,
-        apiKey: key,
+        apiKey: byokKey,
         input: params.input,
         systemInstruction: params.systemInstruction,
         jsonSchema: params.jsonSchema,
@@ -852,7 +960,6 @@ async function callWithFallback(params: {
         thinkingLevel: params.thinkingLevel,
         signal: params.signal,
       });
-      return { text, modelUsed: model };
     } catch (err) {
       const geminiErr =
         err instanceof GeminiClientError
@@ -902,8 +1009,10 @@ async function streamWithFallback(params: {
   onChunk: (delta: string, accumulated: string) => void;
   signal?: AbortSignal;
 }): Promise<TutorStreamResult> {
-  const key = params.apiKey.trim();
-  if (!key) {
+  const byokKey = params.apiKey.trim();
+  const useProxy = isProxyConfigured();
+
+  if (!useProxy && !byokKey) {
     throw new GeminiClientError(
       'Chưa có Gemini API Key. Hãy dán khóa cá nhân trong mục Cài đặt để dùng tính năng AI.'
     );
@@ -915,8 +1024,19 @@ async function streamWithFallback(params: {
   let lastModelUsed: string = MODEL_FALLBACK_CHAIN[0];
   let lastStallReason: StreamTruncationReason = 'NETWORK';
 
-  for (let i = 0; i < MODEL_FALLBACK_CHAIN.length; i += 1) {
-    const model = MODEL_FALLBACK_CHAIN[i];
+  type StreamAttempt = { model: string; useProxy: boolean };
+  const attempts: StreamAttempt[] = [];
+  if (useProxy) {
+    attempts.push({ model: MODEL_FALLBACK_CHAIN[0], useProxy: true });
+  }
+  if (byokKey) {
+    for (const model of MODEL_FALLBACK_CHAIN) {
+      attempts.push({ model, useProxy: false });
+    }
+  }
+
+  for (const attempt of attempts) {
+    const { model } = attempt;
     if (params.signal?.aborted) {
       if (accumulatedAll.trim()) {
         return {
@@ -936,7 +1056,8 @@ async function streamWithFallback(params: {
     try {
       const outcome = await streamSingleModel({
         model,
-        apiKey: key,
+        apiKey: attempt.useProxy ? '' : byokKey,
+        useProxy: attempt.useProxy,
         input: effectiveInput,
         systemInstruction: params.systemInstruction,
         temperature: params.temperature,
@@ -957,11 +1078,11 @@ async function streamWithFallback(params: {
         ? mergeContinuationText(baseBeforeAttempt, outcome.text)
         : outcome.text;
       accumulatedAll = finalMerged;
-      lastModelUsed = model;
+      lastModelUsed = outcome.modelUsed || model;
 
       return {
         text: finalMerged,
-        modelUsed: model,
+        modelUsed: lastModelUsed,
         finishReason: outcome.finishReason,
         truncated: outcome.truncated,
         truncationReason: outcome.truncationReason,
@@ -983,7 +1104,6 @@ async function streamWithFallback(params: {
             truncated: false,
           };
         }
-        // Watchdog 5s hoặc đứt luồng giữa chừng -> tự động chuyển model kế tiếp để nối tiếp mạch trả lời
         continue;
       }
 
@@ -1008,7 +1128,11 @@ async function streamWithFallback(params: {
         quotaError = geminiErr;
       }
 
-      if (geminiErr.status && isInvalidKeyError(geminiErr.status, geminiErr.message)) {
+      if (
+        !attempt.useProxy &&
+        geminiErr.status &&
+        isInvalidKeyError(geminiErr.status, geminiErr.message)
+      ) {
         if (accumulatedAll.trim()) {
           return {
             text: accumulatedAll,
@@ -1019,6 +1143,10 @@ async function streamWithFallback(params: {
           };
         }
         throw geminiErr;
+      }
+
+      if (attempt.useProxy && byokKey) {
+        continue;
       }
 
       if (geminiErr.status && FALLBACK_STATUS_CODES.has(geminiErr.status)) {
@@ -1127,6 +1255,7 @@ export async function testGeminiConnection(
     temperature: 0,
     maxOutputTokens: 16,
     thinkingLevel: 'minimal',
+    preferDirectKey: apiKey.trim().length > 0,
     signal,
   });
   return { ok: result.text.trim().length > 0, modelUsed: result.modelUsed };
