@@ -2,10 +2,13 @@
 // Secrets: npx wrangler secret put GEMINI_KEYS  -> JSON array e.g. ["key1","key2"]
 
 const MODELS = [
-  'gemini-3-flash-preview',
-  'gemini-3.1-flash-lite-preview',
-  'gemma-3-27b-it',
-  'gemma-3-12b-it',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemma-4-31b-it',
+  'gemma-4-26b-a4b-it',
 ] as const;
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -13,10 +16,22 @@ const MAX_PROMPT_CHARS = 32_000;
 const MAX_BODY_CHARS = 96_000;
 const MAX_OUTPUT_TOKENS = 8192;
 const DEFAULT_OUTPUT_TOKENS = 4096;
-const COOLDOWN_429_MS = 60_000;
+const COOLDOWN_429_DEFAULT_MS = 60_000;
+const COOLDOWN_429_MIN_MS = 1_000;
+const COOLDOWN_404_MS = 10 * 60_000;
 const COOLDOWN_KEY_ERR_MS = 10 * 60_000;
 const COOLDOWN_5XX_MS = 20_000;
 const COOLDOWN_MAX_MS = 5 * 60_000;
+
+const MODEL_ID_RE = /^[a-zA-Z0-9._-]+$/;
+const LOCATION_BLOCKED_RE = /user location is not supported/i;
+
+type CooldownReason = '429' | '404' | '5xx' | 'auth';
+
+interface CooldownEntry {
+  until: number;
+  reason: CooldownReason;
+}
 
 interface Env {
   GEMINI_KEYS: string;
@@ -37,7 +52,16 @@ interface WorkerRequestPayload {
 
 // Per-isolate round-robin cursor & cooldown keyed by `${keyIndex}:${model}`
 let keyCursor = 0;
-const cooldownUntil = new Map<string, number>();
+const cooldownUntil = new Map<string, CooldownEntry>();
+
+function getWorkerColo(request: Request): string {
+  const cf = (request as Request & { cf?: { colo?: unknown } }).cf;
+  return typeof cf?.colo === 'string' && cf.colo.trim().length > 0 ? cf.colo.trim() : 'unknown';
+}
+
+function isLocationBlockedError(status: number, message: string): boolean {
+  return status === 400 && LOCATION_BLOCKED_RE.test(message);
+}
 
 function parseKeys(raw: string | undefined): string[] {
   if (!raw) return [];
@@ -56,8 +80,6 @@ function parseKeys(raw: string | undefined): string[] {
     .map((k) => k.trim())
     .filter(Boolean);
 }
-
-const MODEL_ID_RE = /^[a-zA-Z0-9._-]+$/;
 
 function resolveModels(env: Env): string[] {
   if (!env.MODELS?.trim()) return [...MODELS];
@@ -97,7 +119,11 @@ function resolveCorsOrigin(request: Request, env: Env): string | null {
   return allowList.includes(normalized) ? origin : null;
 }
 
-function corsHeaders(allowedOrigin: string | null, extra?: Record<string, string>): Headers {
+function corsHeaders(
+  allowedOrigin: string | null,
+  workerColo: string,
+  extra?: Record<string, string>
+): Headers {
   const headers = new Headers(extra);
   if (allowedOrigin) {
     headers.set('Access-Control-Allow-Origin', allowedOrigin);
@@ -105,26 +131,48 @@ function corsHeaders(allowedOrigin: string | null, extra?: Record<string, string
   }
   headers.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
   headers.set('Access-Control-Allow-Headers', 'Content-Type');
-  headers.set('Access-Control-Expose-Headers', 'X-Model-Used, Retry-After');
+  headers.set(
+    'Access-Control-Expose-Headers',
+    'X-Model-Used, Retry-After, X-Worker-Colo, X-Error-Reason'
+  );
   headers.set('Access-Control-Max-Age', '86400');
+  headers.set('X-Worker-Colo', workerColo);
   return headers;
+}
+
+function defaultErrorStatus(status: number): string {
+  if (status === 429) return 'RESOURCE_EXHAUSTED';
+  if (status === 403 || status === 401) return 'PERMISSION_DENIED';
+  if (status === 404) return 'NOT_FOUND';
+  return 'ERROR';
 }
 
 function jsonError(
   status: number,
   message: string,
   allowedOrigin: string | null,
-  extraHeaders?: Record<string, string>
+  workerColo: string,
+  options?: {
+    errorStatus?: string;
+    reason?: string;
+    extraHeaders?: Record<string, string>;
+  }
 ): Response {
-  const headers = corsHeaders(allowedOrigin, {
+  const extraHeaders: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
-    ...extraHeaders,
-  });
+    ...(options?.extraHeaders ?? {}),
+  };
+  if (options?.reason) {
+    extraHeaders['X-Error-Reason'] = options.reason;
+  }
+  const headers = corsHeaders(allowedOrigin, workerColo, extraHeaders);
   return new Response(
     JSON.stringify({
       error: {
         code: status,
-        status: status === 429 ? 'RESOURCE_EXHAUSTED' : status === 403 ? 'PERMISSION_DENIED' : 'ERROR',
+        status: options?.errorStatus ?? defaultErrorStatus(status),
+        ...(options?.reason ? { reason: options.reason } : {}),
+        colo: workerColo,
         message,
       },
     }),
@@ -156,8 +204,12 @@ function clampMaxTokens(raw: unknown): number {
   return Math.min(MAX_OUTPUT_TOKENS, Math.max(1, n));
 }
 
+function isGemmaModel(model: string): boolean {
+  return /^gemma-/i.test(model);
+}
+
 function buildModelBody(payload: WorkerRequestPayload, model: string): Record<string, unknown> {
-  const isGemma = model.startsWith('gemma-3-');
+  const isGemma = isGemmaModel(model);
   const systemText = extractSystemText(payload.systemInstruction);
   const baseGenConfig: Record<string, unknown> = {
     ...(payload.generationConfig ?? {}),
@@ -180,19 +232,24 @@ function buildModelBody(payload: WorkerRequestPayload, model: string): Record<st
     delete baseGenConfig.responseSchema;
     delete baseGenConfig.responseMimeType;
     delete baseGenConfig.thinkingConfig;
+    delete baseGenConfig.thinkingLevel;
+    delete baseGenConfig.thinkingBudget;
 
     const mergedParts: string[] = [];
     if (systemText) {
       mergedParts.push(`[HƯỚNG DẪN HỆ THỐNG]\n${systemText}`);
     }
-    mergedParts.push(extractUserTextFromContents(normalizedContents));
+    const userText = extractUserTextFromContents(normalizedContents);
+    if (userText) {
+      mergedParts.push(userText);
+    }
     if (schema) {
       mergedParts.push(
         `CHỈ TRẢ VỀ DUY NHẤT 1 đối tượng JSON hợp lệ khớp cấu trúc sau (không thêm lời dẫn, không bọc markdown \`\`\`):\n${JSON.stringify(schema)}`
       );
     }
     return {
-      contents: [{ role: 'user', parts: [{ text: mergedParts.filter(Boolean).join('\n\n') }] }],
+      contents: [{ role: 'user', parts: [{ text: mergedParts.join('\n\n') }] }],
       generationConfig: baseGenConfig,
     };
   }
@@ -211,25 +268,36 @@ function pairKey(keyIndex: number, model: string): string {
   return `${keyIndex}:${model}`;
 }
 
-function isCoolingDown(keyIndex: number, model: string, now: number): boolean {
-  const until = cooldownUntil.get(pairKey(keyIndex, model));
-  if (until === undefined) return false;
-  if (until <= now) {
-    cooldownUntil.delete(pairKey(keyIndex, model));
-    return false;
+function getActiveCooldown(keyIndex: number, model: string, now: number): CooldownEntry | null {
+  const key = pairKey(keyIndex, model);
+  const entry = cooldownUntil.get(key);
+  if (!entry) return null;
+  if (entry.until <= now) {
+    cooldownUntil.delete(key);
+    return null;
   }
-  return true;
+  return entry;
 }
 
-function setCooldown(keyIndex: number, model: string, durationMs: number): void {
-  const clamped = Math.min(COOLDOWN_MAX_MS, Math.max(5_000, durationMs));
-  cooldownUntil.set(pairKey(keyIndex, model), Date.now() + clamped);
+function setCooldown(
+  keyIndex: number,
+  model: string,
+  durationMs: number,
+  reason: CooldownReason
+): void {
+  const minMs = reason === '429' ? COOLDOWN_429_MIN_MS : 5_000;
+  const maxMs = reason === '404' || reason === 'auth' ? COOLDOWN_KEY_ERR_MS : COOLDOWN_MAX_MS;
+  const clamped = Math.min(maxMs, Math.max(minMs, durationMs));
+  cooldownUntil.set(pairKey(keyIndex, model), {
+    until: Date.now() + clamped,
+    reason,
+  });
 }
 
 function setKeyWideCooldown(keyIndex: number, models: string[], durationMs: number): void {
   const until = Date.now() + durationMs;
   for (const m of models) {
-    cooldownUntil.set(pairKey(keyIndex, m), until);
+    cooldownUntil.set(pairKey(keyIndex, m), { until, reason: 'auth' });
   }
 }
 
@@ -243,18 +311,18 @@ function parseRetryAfterMs(headerVal: string | null, fallbackMs: number): number
   return fallbackMs;
 }
 
-function earliestCooldownRemainingSec(keyCount: number, models: string[]): number {
+function earliest429CooldownRemainingSec(keyCount: number, models: string[]): number {
   const now = Date.now();
   let minRemaining = Infinity;
   for (let i = 0; i < keyCount; i += 1) {
     for (const m of models) {
-      const until = cooldownUntil.get(pairKey(i, m));
-      if (until && until > now) {
-        minRemaining = Math.min(minRemaining, until - now);
+      const entry = cooldownUntil.get(pairKey(i, m));
+      if (entry && entry.reason === '429' && entry.until > now) {
+        minRemaining = Math.min(minRemaining, entry.until - now);
       }
     }
   }
-  return Number.isFinite(minRemaining) ? Math.max(1, Math.ceil(minRemaining / 1000)) : 60;
+  return Number.isFinite(minRemaining) ? Math.max(1, Math.ceil(minRemaining / 1000)) : 5;
 }
 
 function orderModels(models: string[], requested?: string): string[] {
@@ -263,40 +331,70 @@ function orderModels(models: string[], requested?: string): string[] {
   return [requested, ...models.filter((m) => m !== requested)];
 }
 
+async function readUpstreamErrorMessage(upstream: Response): Promise<string> {
+  const fallback = `Upstream error ${upstream.status}`;
+  const raw = await upstream.text().catch(() => '');
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw) as { error?: { message?: string } };
+    if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim().length > 0) {
+      return parsed.error.message.trim();
+    }
+  } catch {
+    // Non-JSON response (e.g. HTML error page)
+  }
+  return raw.slice(0, 240).trim() || fallback;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const workerColo = getWorkerColo(request);
     const allowedOrigin = resolveCorsOrigin(request, env);
 
     if (request.method === 'OPTIONS') {
       if (request.headers.get('Origin') && !allowedOrigin) {
-        return new Response('Forbidden', { status: 403 });
+        return new Response('Forbidden', {
+          status: 403,
+          headers: { 'X-Worker-Colo': workerColo },
+        });
       }
-      return new Response(null, { status: 204, headers: corsHeaders(allowedOrigin) });
+      return new Response(null, {
+        status: 204,
+        headers: corsHeaders(allowedOrigin, workerColo),
+      });
     }
 
     if (request.method !== 'POST') {
-      return jsonError(405, 'Method Not Allowed', allowedOrigin);
+      return jsonError(405, 'Method Not Allowed', allowedOrigin, workerColo);
     }
 
     if (request.headers.get('Origin') && !allowedOrigin) {
-      return jsonError(403, 'Origin không được phép truy cập proxy.', null);
+      return jsonError(403, 'Origin không được phép truy cập proxy.', null, workerColo, {
+        reason: 'CORS_FORBIDDEN',
+      });
     }
 
     const keys = parseKeys(env.GEMINI_KEYS);
     if (keys.length === 0) {
-      return jsonError(500, 'Chưa cấu hình secret GEMINI_KEYS trên Worker.', allowedOrigin);
+      return jsonError(500, 'Chưa cấu hình secret GEMINI_KEYS trên Worker.', allowedOrigin, workerColo, {
+        reason: 'MISSING_KEYS',
+      });
     }
 
     const rawText = await request.text();
     if (!rawText || rawText.length > MAX_BODY_CHARS) {
-      return jsonError(413, 'Nội dung yêu cầu vượt quá giới hạn cho phép.', allowedOrigin);
+      return jsonError(413, 'Nội dung yêu cầu vượt quá giới hạn cho phép.', allowedOrigin, workerColo, {
+        reason: 'PAYLOAD_TOO_LARGE',
+      });
     }
 
     let payload: WorkerRequestPayload;
     try {
       payload = JSON.parse(rawText) as WorkerRequestPayload;
     } catch {
-      return jsonError(400, 'Payload JSON không hợp lệ.', allowedOrigin);
+      return jsonError(400, 'Payload JSON không hợp lệ.', allowedOrigin, workerColo, {
+        reason: 'INVALID_JSON',
+      });
     }
 
     const promptText =
@@ -305,10 +403,18 @@ export default {
         : extractUserTextFromContents(payload.contents);
 
     if (!promptText) {
-      return jsonError(400, 'Thiếu nội dung prompt/contents.', allowedOrigin);
+      return jsonError(400, 'Thiếu nội dung prompt/contents.', allowedOrigin, workerColo, {
+        reason: 'EMPTY_PROMPT',
+      });
     }
     if (promptText.length > MAX_PROMPT_CHARS) {
-      return jsonError(400, `Độ dài prompt vượt quá ${MAX_PROMPT_CHARS} ký tự.`, allowedOrigin);
+      return jsonError(
+        400,
+        `Độ dài prompt vượt quá ${MAX_PROMPT_CHARS} ký tự.`,
+        allowedOrigin,
+        workerColo,
+        { reason: 'PROMPT_TOO_LONG' }
+      );
     }
 
     const wantStream = Boolean(payload.stream);
@@ -318,6 +424,7 @@ export default {
     keyCursor = (keyCursor + 1) % keys.length;
 
     let saw429 = false;
+    let saw404 = false;
     let lastStatus = 503;
     let lastMessage = 'Tất cả model và API key đều đang tạm bận.';
 
@@ -329,8 +436,10 @@ export default {
 
       for (let offset = 0; offset < keys.length; offset += 1) {
         const keyIndex = (startCursor + offset) % keys.length;
-        if (isCoolingDown(keyIndex, model, now)) {
-          saw429 = true;
+        const activeCooldown = getActiveCooldown(keyIndex, model, now);
+        if (activeCooldown) {
+          if (activeCooldown.reason === '429') saw429 = true;
+          if (activeCooldown.reason === '404') saw404 = true;
           continue;
         }
 
@@ -347,7 +456,7 @@ export default {
             body: requestBody,
           });
         } catch {
-          setCooldown(keyIndex, model, COOLDOWN_5XX_MS);
+          setCooldown(keyIndex, model, COOLDOWN_5XX_MS, '5xx');
           lastStatus = 503;
           lastMessage = `Lỗi kết nối tới model ${model}.`;
           continue;
@@ -355,7 +464,7 @@ export default {
 
         if (upstream.ok) {
           if (wantStream) {
-            const headers = corsHeaders(allowedOrigin, {
+            const headers = corsHeaders(allowedOrigin, workerColo, {
               'Content-Type': 'text/event-stream; charset=utf-8',
               'Cache-Control': 'no-cache, no-transform',
               Connection: 'keep-alive',
@@ -364,24 +473,33 @@ export default {
             return new Response(upstream.body, { status: 200, headers });
           }
 
-          const headers = corsHeaders(allowedOrigin, {
+          const headers = corsHeaders(allowedOrigin, workerColo, {
             'Content-Type': 'application/json; charset=utf-8',
             'X-Model-Used': model,
           });
           return new Response(upstream.body, { status: 200, headers });
         }
 
-        const errData = (await upstream.json().catch(() => ({}))) as {
-          error?: { message?: string };
-        };
-        const errMsg = errData.error?.message ?? `Upstream error ${upstream.status}`;
+        const errMsg = await readUpstreamErrorMessage(upstream);
+
+        // Fast-fail cho lỗi vùng egress Cloudflare: KHÔNG xoay key/model, KHÔNG đặt cooldown
+        if (isLocationBlockedError(upstream.status, errMsg)) {
+          return jsonError(400, errMsg, allowedOrigin, workerColo, {
+            errorStatus: 'FAILED_PRECONDITION',
+            reason: 'LOCATION_NOT_SUPPORTED',
+          });
+        }
+
         lastStatus = upstream.status;
         lastMessage = errMsg;
 
         if (upstream.status === 429) {
           saw429 = true;
-          const retryMs = parseRetryAfterMs(upstream.headers.get('Retry-After'), COOLDOWN_429_MS);
-          setCooldown(keyIndex, model, retryMs);
+          const retryMs = parseRetryAfterMs(
+            upstream.headers.get('Retry-After'),
+            COOLDOWN_429_DEFAULT_MS
+          );
+          setCooldown(keyIndex, model, retryMs, '429');
           continue;
         }
 
@@ -390,26 +508,49 @@ export default {
           continue;
         }
 
-        if (upstream.status >= 500 || upstream.status === 404) {
-          setCooldown(keyIndex, model, COOLDOWN_5XX_MS);
+        if (upstream.status === 404) {
+          saw404 = true;
+          // 404 do model không hỗ trợ trên v1beta/key: tách riêng khỏi 429 để không đốt cooldown dây chuyền
+          setCooldown(keyIndex, model, COOLDOWN_404_MS, '404');
           continue;
         }
 
-        // Lỗi 400 không do key (ví dụ thinkingConfig/schema) -> thử model kế tiếp
+        if (upstream.status >= 500) {
+          setCooldown(keyIndex, model, COOLDOWN_5XX_MS, '5xx');
+          continue;
+        }
+
+        // Lỗi 400 khác (ví dụ thinkingConfig/schema không tương thích model) -> chuyển model kế tiếp
         break;
       }
     }
 
     if (saw429) {
-      const retryAfterSec = earliestCooldownRemainingSec(keys.length, activeModels);
+      const retryAfterSec = earliest429CooldownRemainingSec(keys.length, activeModels);
       return jsonError(
         429,
         'Đã chạm giới hạn lượt gọi miễn phí trên proxy (429).',
         allowedOrigin,
-        { 'Retry-After': String(retryAfterSec) }
+        workerColo,
+        {
+          reason: 'RATE_LIMITED',
+          extraHeaders: { 'Retry-After': String(retryAfterSec) },
+        }
       );
     }
 
-    return jsonError(lastStatus, lastMessage, allowedOrigin);
+    if (saw404 && lastStatus === 503) {
+      return jsonError(
+        404,
+        'Không có model khả dụng trong cấu hình proxy (404).',
+        allowedOrigin,
+        workerColo,
+        { reason: 'MODEL_NOT_FOUND' }
+      );
+    }
+
+    return jsonError(lastStatus, lastMessage, allowedOrigin, workerColo, {
+      reason: lastStatus === 404 ? 'MODEL_NOT_FOUND' : 'UPSTREAM_ERROR',
+    });
   },
 };
