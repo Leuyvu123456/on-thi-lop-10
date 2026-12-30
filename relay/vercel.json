@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    {
+      "source": "/v1beta/models/:modelAction",
+      "destination": "/api/v1beta/models/:modelAction"
+    }
+  ]
+}

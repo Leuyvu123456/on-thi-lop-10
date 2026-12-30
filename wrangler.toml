@@ -5,10 +5,7 @@ compatibility_date = "2026-01-01"
 [vars]
 ALLOWED_ORIGIN = "https://leuyvu123456.github.io"
 MODELS = "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-latest,gemini-flash-lite-latest,gemma-4-31b-it,gemma-4-26b-a4b-it"
-
-# Tùy chọn relay outbound ở vùng được Gemini hỗ trợ (ví dụ Cloud Run / VPS / Gateway tương thích v1beta/models):
-# Bỏ comment và điền URL gốc relay (Worker tự nối /${model}:generateContent hoặc :streamGenerateContent?alt=sse)
-# RELAY_BASE_URL = "https://your-relay.example.com/v1beta/models"
+RELAY_BASE_URL = "https://onthi10-gemini-relay.vercel.app/v1beta/models"
 
 # Nạp secret bằng wrangler (KHÔNG commit secret thật vào repo):
 # npx wrangler secret put GEMINI_KEYS
