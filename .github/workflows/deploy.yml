@@ -27,6 +27,8 @@ jobs:
       - name: Install dependencies
         run: npm install --legacy-peer-deps
       - name: Build
+        env:
+          VITE_AI_PROXY_URL: https://onthi10-gemini-proxy.trannb-tanvinh.workers.dev
         run: npm run build
       - name: Setup Pages
         uses: actions/configure-pages@v4
