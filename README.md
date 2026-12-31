@@ -1,20 +1,21 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# Ôn Thi 10 — GDPT 2018
 
-# Run and deploy your AI Studio app
+Ứng dụng ôn thi tuyển sinh vào lớp 10 (Toán, Ngữ văn, Tiếng Anh, Khoa học tự nhiên) bám sát chương trình GDPT 2018, hỗ trợ KaTeX, Flashcard, luyện đề và Gia sư AI.
 
-This contains everything you need to run your app locally.
+## Chạy cục bộ
 
-View your app in AI Studio: https://ai.studio/apps/018c7d6a-5383-4dcd-b147-5fa7593a4a8f
+```bash
+npm install
+npm run dev
+```
 
-## Run Locally
+## Build & kiểm tra
 
-**Prerequisites:**  Node.js
+```bash
+npx tsc --noEmit
+npm run build
+```
 
+## Cấu hình AI (BYOK)
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Ứng dụng chạy hoàn toàn ở phía trình duyệt theo mô hình **BYOK** (không dùng proxy, relay hay Firebase). Người dùng mở tab **Tiến độ & Cài đặt** (hoặc xem tab **Hướng dẫn**) để dán Gemini API Key cá nhân, khóa được lưu cục bộ trong `localStorage`.

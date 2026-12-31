@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
   Download,
@@ -55,7 +55,24 @@ export function SettingsPage() {
   const [testingKey, setTestingKey] = useState(false);
   const [keyStatus, setKeyStatus] = useState<{ ok: boolean; message: string } | null>(null);
 
+  const location = useLocation();
+  const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const apiKeySectionRef = useRef<HTMLElement>(null);
+  const apiKeyInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const state = location.state as { focusApiKey?: boolean } | null;
+    if (!state?.focusApiKey) return;
+
+    const timer = window.setTimeout(() => {
+      apiKeySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      apiKeyInputRef.current?.focus({ preventScroll: true });
+      navigate(location.pathname, { replace: true, state: null });
+    }, 100);
+
+    return () => window.clearTimeout(timer);
+  }, [location.pathname, location.state, navigate]);
 
   const masteredCount = topics.filter((t) => masteredIds.includes(t.id)).length;
   const filteredNotes =
@@ -242,19 +259,27 @@ export function SettingsPage() {
 
       {/* 2. Cài đặt Gemini API Key & Hồ sơ */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-        <section className="rounded-2xl bg-white dark:bg-[#131A2A] border border-[#E5E7EB] dark:border-white/10 p-5 sm:p-6 space-y-4">
+        <section
+          ref={apiKeySectionRef}
+          id="gemini-api-key"
+          className="rounded-2xl bg-white dark:bg-[#131A2A] border border-[#E5E7EB] dark:border-white/10 p-5 sm:p-6 space-y-4"
+        >
           <div className="space-y-1">
             <h2 className="text-base font-semibold text-[#111827] dark:text-white">
               Gemini API Key cá nhân
             </h2>
             <p className="text-xs text-[#6B7280] dark:text-[#94A3B8] leading-relaxed">
-              Khóa được lưu riêng trong trình duyệt trên máy này để dùng Thi thử AI, Gia sư AI và tạo
-              thẻ ghi nhớ. Khi bận mạng, ứng dụng tự động chuyển dự phòng để phản hồi ổn định.
+              Khóa được lưu riêng trong localStorage trên trình duyệt này và gọi thẳng Gemini API (BYOK) để dùng Thi thử AI, Gia sư AI, chấm ảnh và tạo thẻ ghi nhớ.{' '}
+              <Link to="/guide" className="font-medium text-[#4F46E5] dark:text-[#A5B4FC] hover:underline">
+                Xem hướng dẫn lấy key miễn phí
+              </Link>
+              .
             </p>
           </div>
 
           <div className="relative">
             <input
+              ref={apiKeyInputRef}
               type={showKey ? 'text' : 'password'}
               value={apiKeyDraft}
               onChange={(e) => setApiKeyDraft(e.target.value)}

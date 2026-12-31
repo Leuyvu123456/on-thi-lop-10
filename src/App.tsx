@@ -12,6 +12,7 @@ import { PracticePage } from './pages/PracticePage';
 import { PathPage } from './pages/PathPage';
 import { ToolsPage } from './pages/ToolsPage';
 import { TutorPage } from './pages/TutorPage';
+import { GuidePage } from './pages/GuidePage';
 import { SettingsPage } from './pages/SettingsPage';
 
 export default function App() {
@@ -35,6 +36,7 @@ export default function App() {
               <Route path="/practice" element={<PracticePage />} />
               <Route path="/tools" element={<ToolsPage onOpenCalculator={openCalc} />} />
               <Route path="/tutor" element={<TutorPage />} />
+              <Route path="/guide" element={<GuidePage />} />
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BookmarkPlus,
   BookOpen,
+  ImagePlus,
   Loader2,
   Send,
   Sparkles,
@@ -20,10 +21,19 @@ import {
   StreamTruncationReason,
   TutorMessage,
 } from '../utils/gemini';
+import {
+  AttachedImage,
+  MAX_ATTACHED_IMAGES,
+  compressImageFile,
+  extractClipboardImages,
+  revokeAttachedImage,
+  revokeAttachedImages,
+} from '../utils/imageAttach';
 import { MathMarkdown } from './MathMarkdown';
 
 interface SidebarChatEntry extends TutorMessage {
   id: string;
+  images?: AttachedImage[];
   truncated?: boolean;
   truncationReason?: StreamTruncationReason;
   truncationNote?: string;
@@ -60,24 +70,47 @@ export function AISidebar() {
 
   const [messages, setMessages] = useState<SidebarChatEntry[]>([]);
   const [input, setInput] = useState('');
+  const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
+  const [attachingImage, setAttachingImage] = useState(false);
   const [loading, setLoading] = useState(false);
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [subjectFallback, setSubjectFallback] = useState<SubjectId>('toan');
 
   const sendingRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const isComposingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const lastContextIdRef = useRef<string | null>(null);
+  const messagesRef = useRef<SidebarChatEntry[]>([]);
+  const pendingImagesRef = useRef<AttachedImage[]>([]);
+
+  messagesRef.current = messages;
+  pendingImagesRef.current = attachedImages;
 
   const activeSubject: SubjectId = activeLessonContext?.subject ?? subjectFallback;
   const activeSubjectMeta = SUBJECTS[activeSubject];
+
+  const clearInputField = useCallback(() => {
+    setInput('');
+    if (textareaRef.current) {
+      textareaRef.current.value = '';
+    }
+  }, []);
 
   useEffect(() => {
     const nextId = activeLessonContext?.id ?? null;
     if (nextId !== lastContextIdRef.current) {
       lastContextIdRef.current = nextId;
+      requestSeqRef.current += 1;
+      sendingRef.current = false;
       abortRef.current?.abort();
+      abortRef.current = null;
+      setStreamingMsgId(null);
+      setLoading(false);
       if (activeLessonContext) {
         setSubjectFallback(activeLessonContext.subject);
       }
@@ -87,13 +120,23 @@ export function AISidebar() {
 
   useEffect(() => {
     if (!isAISidebarOpen) {
+      requestSeqRef.current += 1;
+      sendingRef.current = false;
       abortRef.current?.abort();
+      abortRef.current = null;
+      setStreamingMsgId(null);
+      setLoading(false);
     }
   }, [isAISidebarOpen]);
 
   useEffect(() => {
     return () => {
+      requestSeqRef.current += 1;
       abortRef.current?.abort();
+      revokeAttachedImages(pendingImagesRef.current);
+      for (const msg of messagesRef.current) {
+        if (msg.images?.length) revokeAttachedImages(msg.images);
+      }
     };
   }, []);
 
@@ -103,31 +146,108 @@ export function AISidebar() {
     }
   }, [messages, loading, isAISidebarOpen]);
 
+  const attachFiles = useCallback(async (files: File[]) => {
+    if (files.length === 0) return;
+    const remaining = MAX_ATTACHED_IMAGES - pendingImagesRef.current.length;
+    if (remaining <= 0) {
+      setErrorMsg(`Chỉ đính kèm tối đa ${MAX_ATTACHED_IMAGES} ảnh mỗi lần gửi.`);
+      return;
+    }
+
+    const slice = files.slice(0, remaining);
+    setAttachingImage(true);
+    setErrorMsg(null);
+    const added: AttachedImage[] = [];
+    try {
+      for (const file of slice) {
+        const compressed = await compressImageFile(file);
+        added.push(compressed);
+      }
+      setAttachedImages((prev) => {
+        const room = Math.max(0, MAX_ATTACHED_IMAGES - prev.length);
+        const accepted = added.slice(0, room);
+        const rejected = added.slice(room);
+        if (rejected.length > 0) revokeAttachedImages(rejected);
+        return [...prev, ...accepted];
+      });
+    } catch (err) {
+      revokeAttachedImages(added);
+      setErrorMsg(err instanceof Error ? err.message : 'Không xử lý được ảnh đã chọn.');
+    } finally {
+      setAttachingImage(false);
+    }
+  }, []);
+
+  const removeAttachedImage = useCallback((id: string) => {
+    setAttachedImages((prev) => {
+      const target = prev.find((img) => img.id === id);
+      if (target) revokeAttachedImage(target);
+      return prev.filter((img) => img.id !== id);
+    });
+  }, []);
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const imageFiles = extractClipboardImages(e.clipboardData);
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        void attachFiles(imageFiles);
+      }
+    },
+    [attachFiles]
+  );
+
+  const handleFileChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files ? Array.from(e.target.files) : [];
+      e.target.value = '';
+      if (files.length > 0) {
+        void attachFiles(files);
+      }
+    },
+    [attachFiles]
+  );
+
   const sendQuestion = useCallback(
-    async (questionText: string) => {
+    async (questionText: string, useAttachedImages = true) => {
       const cleaned = questionText.trim();
-      if (!cleaned || loading || sendingRef.current) return;
+      const imagesToSend = useAttachedImages ? [...pendingImagesRef.current] : [];
+
+      if ((!cleaned && imagesToSend.length === 0) || sendingRef.current) return;
 
       if (!hasApiKey) {
         setErrorMsg('Bạn chưa dán Gemini API Key. Hãy mở Tiến độ & Cài đặt để cấu hình khóa cá nhân.');
         return;
       }
 
+      const displayQuestion =
+        cleaned || 'Chấm và sửa lỗi trình bày ảnh này theo thang điểm thi vào 10.';
+
       sendingRef.current = true;
+      const seq = ++requestSeqRef.current;
+
       setErrorMsg(null);
-      setInput('');
-      // Giới hạn lịch sử gửi đi tối đa 6 tin nhắn gần nhất (sliding window)
-      const historySnapshot = messages
+      clearInputField();
+      if (useAttachedImages && imagesToSend.length > 0) {
+        setAttachedImages([]);
+      }
+
+      const historySnapshot = messagesRef.current
         .slice(-6)
         .map((m) => ({ role: m.role, content: m.content }));
       const stamp = Date.now();
-      const userId = `su_${stamp}`;
-      const assistantId = `sa_${stamp}`;
+      const userId = `su_${stamp}_${seq}`;
+      const assistantId = `sa_${stamp}_${seq}`;
 
       setMessages((prev) => [
         ...prev,
-        { id: userId, role: 'user', content: cleaned },
-        { id: assistantId, role: 'assistant', content: '', sourceQuestion: cleaned },
+        {
+          id: userId,
+          role: 'user',
+          content: displayQuestion,
+          images: imagesToSend.length > 0 ? imagesToSend : undefined,
+        },
+        { id: assistantId, role: 'assistant', content: '', sourceQuestion: displayQuestion },
       ]);
       setLoading(true);
       setStreamingMsgId(assistantId);
@@ -143,8 +263,10 @@ export function AISidebar() {
           subject: activeSubject,
           history: historySnapshot,
           question: cleaned,
+          images: imagesToSend.map((img) => ({ mimeType: img.mimeType, base64: img.base64 })),
           lessonContext: activeLessonContext,
           onChunk: (_delta, accumulated) => {
+            if (requestSeqRef.current !== seq) return;
             if (accumulated.trim().length > 0) hasReceivedChunk = true;
             setMessages((prev) =>
               prev.map((m) =>
@@ -163,6 +285,8 @@ export function AISidebar() {
           signal: controller.signal,
         });
 
+        if (requestSeqRef.current !== seq) return;
+
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId
@@ -180,6 +304,7 @@ export function AISidebar() {
         );
         recordStudyActivity();
       } catch (err) {
+        if (requestSeqRef.current !== seq) return;
         setMessages((prev) => {
           if (!hasReceivedChunk) {
             return prev.filter((m) => m.id !== assistantId);
@@ -208,28 +333,39 @@ export function AISidebar() {
           );
         }
       } finally {
-        sendingRef.current = false;
-        if (abortRef.current === controller) {
-          abortRef.current = null;
+        if (requestSeqRef.current === seq) {
+          sendingRef.current = false;
+          if (abortRef.current === controller) {
+            abortRef.current = null;
+          }
+          setStreamingMsgId(null);
+          setLoading(false);
         }
-        setStreamingMsgId(null);
-        setLoading(false);
       }
     },
-    [activeLessonContext, activeSubject, hasApiKey, loading, messages, recordStudyActivity, settings.geminiApiKey]
+    [
+      activeLessonContext,
+      activeSubject,
+      clearInputField,
+      hasApiKey,
+      recordStudyActivity,
+      settings.geminiApiKey,
+    ]
   );
 
   const handleContinueReply = useCallback(
     async (entry: SidebarChatEntry, idx: number) => {
       if (loading || sendingRef.current || !hasApiKey) return;
       sendingRef.current = true;
+      const seq = ++requestSeqRef.current;
 
+      const currentMessages = messagesRef.current;
       const prevUser =
         entry.sourceQuestion ??
-        [...messages.slice(0, idx)].reverse().find((m) => m.role === 'user')?.content ??
+        [...currentMessages.slice(0, idx)].reverse().find((m) => m.role === 'user')?.content ??
         'Tiếp tục giải thích câu hỏi trước đó.';
 
-      const historySnapshot = messages
+      const historySnapshot = currentMessages
         .slice(Math.max(0, idx - 6), idx)
         .map((m) => ({ role: m.role, content: m.content }));
 
@@ -262,12 +398,15 @@ export function AISidebar() {
           lessonContext: activeLessonContext,
           continueFrom: entry.content,
           onChunk: (_delta, accumulated) => {
+            if (requestSeqRef.current !== seq) return;
             setMessages((prev) =>
               prev.map((m) => (m.id === entry.id ? { ...m, content: accumulated } : m))
             );
           },
           signal: controller.signal,
         });
+
+        if (requestSeqRef.current !== seq) return;
 
         setMessages((prev) =>
           prev.map((m) =>
@@ -286,6 +425,7 @@ export function AISidebar() {
         );
         recordStudyActivity();
       } catch (err) {
+        if (requestSeqRef.current !== seq) return;
         if (!controller.signal.aborted) {
           setMessages((prev) =>
             prev.map((m) =>
@@ -304,15 +444,17 @@ export function AISidebar() {
           );
         }
       } finally {
-        sendingRef.current = false;
-        if (abortRef.current === controller) {
-          abortRef.current = null;
+        if (requestSeqRef.current === seq) {
+          sendingRef.current = false;
+          if (abortRef.current === controller) {
+            abortRef.current = null;
+          }
+          setStreamingMsgId(null);
+          setLoading(false);
         }
-        setStreamingMsgId(null);
-        setLoading(false);
       }
     },
-    [activeLessonContext, activeSubject, hasApiKey, loading, messages, recordStudyActivity, settings.geminiApiKey]
+    [activeLessonContext, activeSubject, hasApiKey, loading, recordStudyActivity, settings.geminiApiKey]
   );
 
   useEffect(() => {
@@ -320,7 +462,7 @@ export function AISidebar() {
       const prompt = pendingAIPrompt;
       clearPendingAIPrompt();
       if (hasApiKey) {
-        void sendQuestion(prompt);
+        void sendQuestion(prompt, false);
       } else {
         setInput(prompt);
       }
@@ -332,7 +474,16 @@ export function AISidebar() {
   };
 
   const handleClearChat = () => {
-    if (loading) handleStop();
+    requestSeqRef.current += 1;
+    sendingRef.current = false;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    for (const msg of messagesRef.current) {
+      if (msg.images?.length) revokeAttachedImages(msg.images);
+    }
+    revokeAttachedImages(pendingImagesRef.current);
+    setAttachedImages([]);
+    clearInputField();
     setMessages([]);
     setErrorMsg(null);
     setStreamingMsgId(null);
@@ -357,6 +508,8 @@ export function AISidebar() {
   if (!isAISidebarOpen) {
     return null;
   }
+
+  const canSubmit = !loading && !attachingImage && (input.trim().length > 0 || attachedImages.length > 0);
 
   return (
     <div
@@ -457,7 +610,7 @@ export function AISidebar() {
             <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 p-3.5 text-sm text-amber-900 dark:text-amber-100">
               <p className="font-semibold">Chưa dán Gemini API Key</p>
               <p className="mt-1 text-xs leading-relaxed opacity-90">
-                Tính năng xem bài học, Flashcard và tự kiểm tra vẫn hoạt động bình thường. Để hỏi đáp AI, hãy dán khóa cá nhân của bạn.
+                Tính năng xem bài học, Flashcard và tự kiểm tra vẫn hoạt động bình thường. Để hỏi đáp AI hoặc chấm ảnh, hãy dán khóa cá nhân.
               </p>
               <Link
                 to="/settings"
@@ -473,8 +626,8 @@ export function AISidebar() {
             <div className="space-y-3">
               <p className="text-sm text-[#4B5563] dark:text-[#94A3B8] leading-relaxed">
                 {activeLessonContext
-                  ? `Hỏi nhanh về bài "${activeLessonContext.name}" — câu trả lời luôn gồm Ý chính, Giải thích từng bước và Mẹo nhớ.`
-                  : 'Chọn nhanh một câu gợi ý bên dưới hoặc nhập bài tập bạn đang vướng.'}
+                  ? `Hỏi nhanh hoặc dán ảnh bài làm về "${activeLessonContext.name}".`
+                  : 'Chọn câu gợi ý bên dưới, nhập câu hỏi hoặc dán ảnh chụp đề/bài làm (Ctrl+V).'}
               </p>
               <div className="grid grid-cols-1 gap-2">
                 {QUICK_PROMPTS.map((item) => (
@@ -483,7 +636,7 @@ export function AISidebar() {
                     type="button"
                     onClick={() => {
                       if (hasApiKey) {
-                        void sendQuestion(item.text);
+                        void sendQuestion(item.text, false);
                       } else {
                         setInput(item.text);
                       }
@@ -505,14 +658,28 @@ export function AISidebar() {
                 className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 <div
-                  className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-relaxed ${
+                  className={`max-w-[92%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-relaxed space-y-2 ${
                     msg.role === 'user'
                       ? 'bg-[#4F46E5] text-white'
                       : 'bg-[#F6F7FB] dark:bg-[#0B0F19] border border-[#E5E7EB] dark:border-white/10 text-[#111827] dark:text-[#E2E8F0]'
                   }`}
                 >
                   {msg.role === 'user' ? (
-                    <p className="whitespace-pre-wrap">{msg.content}</p>
+                    <>
+                      {msg.images && msg.images.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {msg.images.map((img) => (
+                            <img
+                              key={img.id}
+                              src={img.previewUrl}
+                              alt={img.name}
+                              className="max-h-40 max-w-full rounded-xl object-contain bg-white/10"
+                            />
+                          ))}
+                        </div>
+                      )}
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    </>
                   ) : msg.content ? (
                     <MathMarkdown content={msg.content} isStreaming={isStreamingThis} />
                   ) : (
@@ -590,7 +757,7 @@ export function AISidebar() {
                   key={item.label}
                   type="button"
                   disabled={loading}
-                  onClick={() => void sendQuestion(item.text)}
+                  onClick={() => void sendQuestion(item.text, false)}
                   className="px-2.5 min-h-[32px] rounded-lg border border-[#E5E7EB] dark:border-white/10 bg-[#F6F7FB] dark:bg-[#0B0F19] hover:border-[#4F46E5]/50 text-xs font-medium text-[#374151] dark:text-[#CBD5E1] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   {item.label}
@@ -599,29 +766,93 @@ export function AISidebar() {
             </div>
           )}
 
+          {attachedImages.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {attachedImages.map((img) => (
+                <div key={img.id} className="relative">
+                  <img
+                    src={img.previewUrl}
+                    alt={img.name}
+                    className="h-14 w-14 rounded-xl object-cover border border-[#E5E7EB] dark:border-white/15 bg-[#F6F7FB] dark:bg-[#0B0F19]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeAttachedImage(img.id)}
+                    aria-label="Xóa ảnh"
+                    className="absolute -top-1.5 -right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#111827] text-white hover:bg-rose-600 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              void sendQuestion(input);
+              if (isComposingRef.current) return;
+              const currentVal = textareaRef.current?.value ?? input;
+              void sendQuestion(currentVal);
             }}
             className="flex items-end gap-2"
           >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={loading || attachingImage || attachedImages.length >= MAX_ATTACHED_IMAGES}
+              onClick={() => fileInputRef.current?.click()}
+              title="Chọn ảnh đề bài hoặc bài làm"
+              aria-label="Chọn ảnh đề bài hoặc bài làm"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F6F7FB] dark:bg-[#0B0F19] text-[#4B5563] dark:text-[#CBD5E1] hover:border-[#4F46E5]/50 hover:text-[#4F46E5] dark:hover:text-[#A5B4FC] disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
+            >
+              {attachingImage ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <ImagePlus className="w-4 h-4" />
+              )}
+            </button>
+
             <textarea
+              ref={textareaRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+              }}
+              onPaste={handlePaste}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing &&
+                  e.keyCode !== 229 &&
+                  !isComposingRef.current
+                ) {
                   e.preventDefault();
-                  void sendQuestion(input);
+                  const value = e.currentTarget.value;
+                  e.currentTarget.value = '';
+                  setInput('');
+                  void sendQuestion(value);
                 }
               }}
               rows={2}
-              placeholder="Nhập câu hỏi hoặc dán đề bài..."
+              placeholder="Nhập câu hỏi hoặc dán ảnh (Ctrl+V)..."
               className="flex-1 min-w-0 resize-none rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F6F7FB] dark:bg-[#0B0F19] px-3 py-2 text-[15px] text-[#111827] dark:text-white placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#4F46E5]"
             />
             <button
               type="submit"
-              disabled={loading || !input.trim()}
+              disabled={!canSubmit}
               aria-label="Gửi câu hỏi"
               className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
             >

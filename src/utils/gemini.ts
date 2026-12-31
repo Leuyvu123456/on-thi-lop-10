@@ -8,97 +8,43 @@ import {
 import { SUBJECTS } from '../data/subjects';
 
 /**
- * Chuỗi model Gemini 3.x & Gemma 4 khóa cứng, ưu tiên tốc độ & khả năng chịu tải.
- * TUYỆT ĐỐI không sử dụng model đời 2.x hoặc 1.5.
+ * Chuỗi model ưu tiên tốc độ phản hồi cho chế độ BYOK (gọi thẳng Gemini API):
+ * flash-lite nhanh nhất -> flash -> gemma-* dự phòng (nhận diện qua /^gemma-/i).
  */
 export const MODEL_FALLBACK_CHAIN = [
-  'gemini-3.5-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
   'gemma-4-31b-it',
   'gemma-4-26b-a4b-it',
 ] as const;
-
 
 export const LOCKED_MODEL_FALLBACK_CHAIN = MODEL_FALLBACK_CHAIN;
 
 export type SupportedModelId = (typeof MODEL_FALLBACK_CHAIN)[number];
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
+export interface TutorImageInput {
+  mimeType: string;
+  base64: string;
+}
+
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const AI_PROXY_URL = (import.meta.env.VITE_AI_PROXY_URL ?? '').trim().replace(/\/+$/, '');
 
 // Timeout tách riêng: chờ chunk đầu (TTFB) vs watchdog giữa các chunk đang stream
-const DIRECT_REQUEST_TIMEOUT_MS = 12_000;
-const PROXY_REQUEST_TIMEOUT_MS = 16_000;
-const DIRECT_TTFB_TIMEOUT_MS = 12_000;
-const PROXY_TTFB_TIMEOUT_MS = 18_000;
-const DIRECT_STREAM_WATCHDOG_MS = 5_000;
-const PROXY_STREAM_WATCHDOG_MS = 8_000;
+const DIRECT_REQUEST_TIMEOUT_MS = 18_000;
+const DIRECT_IMAGE_TIMEOUT_MS = 32_000;
+const DIRECT_TTFB_TIMEOUT_MS = 16_000;
+const DIRECT_IMAGE_TTFB_TIMEOUT_MS = 28_000;
+const DIRECT_STREAM_WATCHDOG_MS = 6_000;
 
-// Nhịp gom chunk SSE: luồng proxy flush sớm (~16ms) để chữ hiện dần, tránh gom cục
-const DIRECT_SSE_COALESCE_MS = 40;
-const PROXY_SSE_COALESCE_MS = 16;
+// Nhịp gom chunk SSE để chữ hiện mượt, tránh render quá dày
+const DIRECT_SSE_COALESCE_MS = 28;
 
-// Độ dài output mặc định: ngắn gọn khi chạy proxy chưa có BYOK (vẫn hỗ trợ "Tiếp tục trả lời")
 const DEFAULT_CHAT_MAX_OUTPUT_TOKENS = 8192;
-const PROXY_CHAT_MAX_OUTPUT_TOKENS = 1536;
-const PROXY_CONTINUE_MAX_OUTPUT_TOKENS = 2048;
-const PROXY_QUICK_EXPLAIN_MAX_OUTPUT_TOKENS = 512;
-
 const MAX_CHAT_HISTORY_MESSAGES = 6;
 const FALLBACK_STATUS_CODES = new Set([400, 404, 429, 500, 502, 503, 504]);
-const PROXY_RATE_LIMIT_DEFAULT_MS = 8_000;
-const PROXY_RATE_LIMIT_MIN_MS = 3_000;
-const PROXY_RATE_LIMIT_MAX_MS = 30_000;
-
-export function isProxyConfigured(): boolean {
-  return AI_PROXY_URL.length > 0;
-}
-
-export function isProxyOnlyMode(apiKey: string): boolean {
-  return isProxyConfigured() && apiKey.trim().length === 0;
-}
-
-// Fast-fail cooldown cho proxy khi vừa dính 429 để tránh bấm dồn gây cộng dồn chờ đợi
-let proxyRateLimitUntil = 0;
-
-function parseRetryAfterMs(headerVal: string | null): number {
-  const trimmed = headerVal?.trim();
-  if (!trimmed) return PROXY_RATE_LIMIT_DEFAULT_MS;
-  const secs = Number(trimmed);
-  if (Number.isFinite(secs) && secs >= 0) {
-    return Math.min(PROXY_RATE_LIMIT_MAX_MS, Math.max(PROXY_RATE_LIMIT_MIN_MS, secs * 1000));
-  }
-  const targetMs = Date.parse(trimmed);
-  if (Number.isFinite(targetMs)) {
-    return Math.min(
-      PROXY_RATE_LIMIT_MAX_MS,
-      Math.max(PROXY_RATE_LIMIT_MIN_MS, targetMs - Date.now())
-    );
-  }
-  return PROXY_RATE_LIMIT_DEFAULT_MS;
-}
-
-function recordProxyRateLimit(headerVal: string | null): number {
-  const ms = parseRetryAfterMs(headerVal);
-  proxyRateLimitUntil = Math.max(proxyRateLimitUntil, Date.now() + ms);
-  return Math.max(1, Math.ceil(ms / 1000));
-}
-
-function assertProxyNotRateLimited(): void {
-  const remainingMs = proxyRateLimitUntil - Date.now();
-  if (remainingMs > 0) {
-    const sec = Math.max(1, Math.ceil(remainingMs / 1000));
-    throw new GeminiClientError(
-      `Hệ thống đang bận, vui lòng thử lại sau ${sec}s.`,
-      429,
-      'RATE_LIMITED'
-    );
-  }
-}
 
 function raceWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
@@ -121,13 +67,8 @@ function raceWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Prom
   });
 }
 
-function buildCompactSignature(parts: Array<string | number | boolean | undefined>): string {
-  return parts.map((p) => (p === undefined ? '' : String(p))).join('|');
-}
-
-// Chặn gửi trùng khi người dùng bấm nhanh (dedupe promise đang chạy + guard stream đang mở)
+// Chặn gửi trùng khi người dùng bấm nhanh (dedupe promise đang chạy)
 const inFlightJsonTasks = new Map<string, Promise<unknown>>();
-const activeProxyStreamKeys = new Set<string>();
 
 // Hàng đợi kiểm soát đồng thời (concurrency = 1) để tránh bắn song song gây lỗi 429
 let generationChain: Promise<unknown> = Promise.resolve();
@@ -582,6 +523,7 @@ function buildRequestBody(params: {
   model: string;
   input: string;
   systemInstruction: string;
+  images?: TutorImageInput[];
   jsonSchema?: Record<string, unknown>;
   temperature?: number;
   maxOutputTokens?: number;
@@ -594,6 +536,15 @@ function buildRequestBody(params: {
     topP: 0.9,
     maxOutputTokens: params.maxOutputTokens ?? DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
   };
+
+  const imageParts: Array<Record<string, unknown>> = (params.images ?? [])
+    .filter((img) => img.base64.trim().length > 0 && img.mimeType.trim().length > 0)
+    .map((img) => ({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.base64,
+      },
+    }));
 
   if (isGemma) {
     const mergedParts: string[] = [];
@@ -610,7 +561,7 @@ function buildRequestBody(params: {
       contents: [
         {
           role: 'user',
-          parts: [{ text: mergedParts.join('\n\n') }],
+          parts: [{ text: mergedParts.join('\n\n') }, ...imageParts],
         },
       ],
       generationConfig,
@@ -643,7 +594,7 @@ function buildRequestBody(params: {
     contents: [
       {
         role: 'user',
-        parts: [{ text: params.input }],
+        parts: [{ text: params.input }, ...imageParts],
       },
     ],
     generationConfig,
@@ -685,16 +636,16 @@ async function requestSingleModel(params: {
   apiKey: string;
   input: string;
   systemInstruction: string;
+  images?: TutorImageInput[];
   jsonSchema?: Record<string, unknown>;
   temperature?: number;
   maxOutputTokens?: number;
   thinkingLevel?: ThinkingLevel;
   includeThinkingConfig?: boolean;
-  useProxy?: boolean;
   signal?: AbortSignal;
 }): Promise<{ text: string; modelUsed: string }> {
-  const isProxy = Boolean(params.useProxy && AI_PROXY_URL);
-  const timeoutMs = isProxy ? PROXY_REQUEST_TIMEOUT_MS : DIRECT_REQUEST_TIMEOUT_MS;
+  const hasImages = Boolean(params.images && params.images.length > 0);
+  const timeoutMs = hasImages ? DIRECT_IMAGE_TIMEOUT_MS : DIRECT_REQUEST_TIMEOUT_MS;
   const linked = createLinkedAbort(params.signal, timeoutMs);
   if (params.signal?.aborted) {
     linked.cleanup();
@@ -706,6 +657,7 @@ async function requestSingleModel(params: {
       model: params.model,
       input: params.input,
       systemInstruction: params.systemInstruction,
+      images: params.images,
       jsonSchema: params.jsonSchema,
       temperature: params.temperature,
       maxOutputTokens: params.maxOutputTokens,
@@ -714,19 +666,16 @@ async function requestSingleModel(params: {
     });
 
     const trimmedKey = params.apiKey.trim();
-    const endpoint = isProxy
-      ? AI_PROXY_URL
-      : `${GEMINI_API_BASE}/${params.model}:generateContent`;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (!isProxy && trimmedKey) {
-      headers['x-goog-api-key'] = trimmedKey;
-    }
-    const payload = isProxy ? { ...body, model: params.model, stream: false } : body;
+    const endpoint = `${GEMINI_API_BASE}/${params.model}:generateContent`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': trimmedKey,
+    };
 
     const response = await fetch(endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify(body),
       signal: linked.controller.signal,
     });
 
@@ -734,7 +683,7 @@ async function requestSingleModel(params: {
 
     if (!response.ok) {
       const serverMsg = data.error?.message;
-      const errReason = response.headers.get('X-Error-Reason') || data.error?.reason;
+      const errReason = data.error?.reason;
       if (isLocationNotSupportedError(response, data)) {
         throw new GeminiClientError(
           translateHttpError(response.status, serverMsg, 'LOCATION_NOT_SUPPORTED'),
@@ -742,17 +691,7 @@ async function requestSingleModel(params: {
           'LOCATION_NOT_SUPPORTED'
         );
       }
-      if (isProxy && response.status === 429) {
-        const retrySec = recordProxyRateLimit(response.headers.get('Retry-After'));
-        throw new GeminiClientError(
-          `Hệ thống đang bận, vui lòng thử lại sau ${retrySec}s.`,
-          429,
-          'RATE_LIMITED'
-        );
-      }
-      // Proxy Worker đã tự xoay model khi gặp 400; chỉ retry bỏ thinkingConfig khi gọi trực tiếp bằng BYOK
       if (
-        !isProxy &&
         response.status === 400 &&
         params.includeThinkingConfig !== false &&
         !isGemmaModel(params.model) &&
@@ -775,8 +714,7 @@ async function requestSingleModel(params: {
     if (!text) {
       throw new GeminiClientError('Chưa nhận được nội dung phản hồi. Vui lòng thử lại.', 502);
     }
-    const modelUsed = response.headers.get('X-Model-Used') || params.model;
-    return { text, modelUsed };
+    return { text, modelUsed: params.model };
   } catch (err) {
     if (err instanceof GeminiClientError) throw err;
     if (linked.didTimeout()) {
@@ -816,19 +754,19 @@ async function streamSingleModel(params: {
   apiKey: string;
   input: string;
   systemInstruction: string;
+  images?: TutorImageInput[];
   temperature?: number;
   maxOutputTokens?: number;
   thinkingLevel?: ThinkingLevel;
   includeThinkingConfig?: boolean;
-  useProxy?: boolean;
   onChunk: (delta: string, accumulated: string) => void;
   onStatus?: (phase: 'connecting' | 'streaming') => void;
   signal?: AbortSignal;
 }): Promise<SingleStreamOutcome> {
-  const isProxy = Boolean(params.useProxy && AI_PROXY_URL);
-  const ttfbTimeoutMs = isProxy ? PROXY_TTFB_TIMEOUT_MS : DIRECT_TTFB_TIMEOUT_MS;
-  const watchdogMs = isProxy ? PROXY_STREAM_WATCHDOG_MS : DIRECT_STREAM_WATCHDOG_MS;
-  const coalesceMs = isProxy ? PROXY_SSE_COALESCE_MS : DIRECT_SSE_COALESCE_MS;
+  const hasImages = Boolean(params.images && params.images.length > 0);
+  const ttfbTimeoutMs = hasImages ? DIRECT_IMAGE_TTFB_TIMEOUT_MS : DIRECT_TTFB_TIMEOUT_MS;
+  const watchdogMs = DIRECT_STREAM_WATCHDOG_MS;
+  const coalesceMs = DIRECT_SSE_COALESCE_MS;
 
   const linked = createLinkedAbort(params.signal, ttfbTimeoutMs);
   if (params.signal?.aborted) {
@@ -910,11 +848,11 @@ async function streamSingleModel(params: {
   linked.controller.signal.addEventListener('abort', onLinkedAbort, { once: true });
 
   try {
-    // Mở kết nối fetch sớm nhất có thể, giữ header tối giản để không phát sinh lỗi CORS preflight
     const body = buildRequestBody({
       model: params.model,
       input: params.input,
       systemInstruction: params.systemInstruction,
+      images: params.images,
       temperature: params.temperature,
       maxOutputTokens: params.maxOutputTokens ?? DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
       thinkingLevel: params.thinkingLevel,
@@ -922,28 +860,25 @@ async function streamSingleModel(params: {
     });
 
     const trimmedKey = params.apiKey.trim();
-    const endpoint = isProxy
-      ? AI_PROXY_URL
-      : `${GEMINI_API_BASE}/${params.model}:streamGenerateContent?alt=sse`;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (!isProxy && trimmedKey) {
-      headers['x-goog-api-key'] = trimmedKey;
-    }
-    const payload = isProxy ? { ...body, model: params.model, stream: true } : body;
+    const endpoint = `${GEMINI_API_BASE}/${params.model}:streamGenerateContent?alt=sse`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': trimmedKey,
+    };
 
     params.onStatus?.('connecting');
 
     const response = await fetch(endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify(body),
       signal: linked.controller.signal,
     });
 
     if (!response.ok) {
       const data = (await response.json().catch(() => ({}))) as GeminiGenerateResponse;
       const serverMsg = data.error?.message;
-      const errReason = response.headers.get('X-Error-Reason') || data.error?.reason;
+      const errReason = data.error?.reason;
       if (isLocationNotSupportedError(response, data)) {
         throw new GeminiClientError(
           translateHttpError(response.status, serverMsg, 'LOCATION_NOT_SUPPORTED'),
@@ -951,17 +886,7 @@ async function streamSingleModel(params: {
           'LOCATION_NOT_SUPPORTED'
         );
       }
-      if (isProxy && response.status === 429) {
-        const retrySec = recordProxyRateLimit(response.headers.get('Retry-After'));
-        throw new GeminiClientError(
-          `Hệ thống đang bận, vui lòng thử lại sau ${retrySec}s.`,
-          429,
-          'RATE_LIMITED'
-        );
-      }
-      // Proxy Worker đã tự xoay model khi gặp 400; chỉ retry bỏ thinkingConfig khi gọi trực tiếp bằng BYOK
       if (
-        !isProxy &&
         response.status === 400 &&
         params.includeThinkingConfig !== false &&
         !isGemmaModel(params.model) &&
@@ -982,7 +907,7 @@ async function streamSingleModel(params: {
       );
     }
 
-    resolvedModel = response.headers.get('X-Model-Used') || params.model;
+    resolvedModel = params.model;
 
     if (!response.body) {
       throw new GeminiClientError('Trình duyệt không hỗ trợ đọc luồng phản hồi.', 502);
@@ -1122,17 +1047,16 @@ async function callWithFallback(params: {
   apiKey: string;
   input: string;
   systemInstruction: string;
+  images?: TutorImageInput[];
   jsonSchema?: Record<string, unknown>;
   temperature?: number;
   maxOutputTokens?: number;
   thinkingLevel?: ThinkingLevel;
-  preferDirectKey?: boolean;
   signal?: AbortSignal;
 }): Promise<{ text: string; modelUsed: string }> {
   const byokKey = params.apiKey.trim();
-  const useProxy = isProxyConfigured() && !params.preferDirectKey;
 
-  if (!useProxy && !byokKey) {
+  if (!byokKey) {
     throw new GeminiClientError(
       'Chưa có Gemini API Key. Hãy dán khóa cá nhân trong mục Cài đặt để dùng tính năng AI.'
     );
@@ -1141,38 +1065,6 @@ async function callWithFallback(params: {
   let lastError: GeminiClientError | null = null;
   let quotaError: GeminiClientError | null = null;
 
-  // 1. Ưu tiên Worker proxy (Worker tự xoay vòng GEMINI_KEYS + cooldown theo (key, model))
-  if (useProxy) {
-    if (!byokKey) {
-      assertProxyNotRateLimited();
-    }
-    try {
-      return await requestSingleModel({
-        model: MODEL_FALLBACK_CHAIN[0],
-        apiKey: '',
-        input: params.input,
-        systemInstruction: params.systemInstruction,
-        jsonSchema: params.jsonSchema,
-        temperature: params.temperature,
-        maxOutputTokens: params.maxOutputTokens,
-        thinkingLevel: params.thinkingLevel,
-        useProxy: true,
-        signal: params.signal,
-      });
-    } catch (err) {
-      const geminiErr =
-        err instanceof GeminiClientError
-          ? err
-          : new GeminiClientError('Không thể kết nối lúc này. Vui lòng thử lại.', 503);
-      lastError = geminiErr;
-      if (params.signal?.aborted) throw geminiErr;
-      if (geminiErr.status === 429) quotaError = geminiErr;
-      // Không có key BYOK cá nhân -> fail-fast ngay để UI báo lỗi hoặc chuyển kho có sẵn
-      if (!byokKey) throw geminiErr;
-    }
-  }
-
-  // 2. Fallback sang BYOK key (localStorage) nếu proxy 429/lỗi hoặc chưa cấu hình proxy
   for (let i = 0; i < MODEL_FALLBACK_CHAIN.length; i += 1) {
     const model = MODEL_FALLBACK_CHAIN[i];
     if (params.signal?.aborted) {
@@ -1185,6 +1077,7 @@ async function callWithFallback(params: {
         apiKey: byokKey,
         input: params.input,
         systemInstruction: params.systemInstruction,
+        images: params.images,
         jsonSchema: params.jsonSchema,
         temperature: params.temperature,
         maxOutputTokens: params.maxOutputTokens,
@@ -1206,7 +1099,7 @@ async function callWithFallback(params: {
         quotaError = geminiErr;
       }
 
-      // Sai API key hoặc bị chặn vùng trực tiếp -> dừng ngay, không fallback model lãng phí lượt
+      // Sai API key hoặc bị chặn vùng -> dừng ngay, không fallback lãng phí lượt
       if (
         geminiErr.reason === 'LOCATION_NOT_SUPPORTED' ||
         (geminiErr.status && isInvalidKeyError(geminiErr.status, geminiErr.message))
@@ -1214,7 +1107,6 @@ async function callWithFallback(params: {
         throw geminiErr;
       }
 
-      // Gặp 429 / 503 / 500 / 502 / 504 / 404 / 400 không do key -> chuyển ngay model kế tiếp
       if (geminiErr.status && FALLBACK_STATUS_CODES.has(geminiErr.status)) {
         continue;
       }
@@ -1234,6 +1126,7 @@ async function streamWithFallback(params: {
   apiKey: string;
   input: string;
   systemInstruction: string;
+  images?: TutorImageInput[];
   temperature?: number;
   maxOutputTokens?: number;
   thinkingLevel?: ThinkingLevel;
@@ -1243,55 +1136,20 @@ async function streamWithFallback(params: {
   signal?: AbortSignal;
 }): Promise<TutorStreamResult> {
   const byokKey = params.apiKey.trim();
-  const useProxy = isProxyConfigured();
-  const proxyOnly = useProxy && !byokKey;
 
-  if (!useProxy && !byokKey) {
+  if (!byokKey) {
     throw new GeminiClientError(
       'Chưa có Gemini API Key. Hãy dán khóa cá nhân trong mục Cài đặt để dùng tính năng AI.'
     );
   }
 
-  // Chế độ không BYOK: chặn spam gửi trùng + fail-fast nếu proxy vừa báo 429
-  let streamDedupeKey: string | null = null;
-  if (proxyOnly) {
-    assertProxyNotRateLimited();
-    streamDedupeKey = buildCompactSignature([
-      'stream',
-      params.input.length,
-      params.input.slice(0, 140),
-      Boolean(params.continueFrom),
-    ]);
-    if (activeProxyStreamKeys.has(streamDedupeKey)) {
-      throw new GeminiClientError(
-        'Yêu cầu đang được xử lý, vui lòng đợi phản hồi.',
-        429,
-        'DUPLICATE_REQUEST'
-      );
-    }
-    activeProxyStreamKeys.add(streamDedupeKey);
-  }
+  let accumulatedAll = params.continueFrom ?? '';
+  let lastError: GeminiClientError | null = null;
+  let quotaError: GeminiClientError | null = null;
+  let lastModelUsed: string = MODEL_FALLBACK_CHAIN[0];
+  let lastStallReason: StreamTruncationReason = 'NETWORK';
 
-  try {
-    let accumulatedAll = params.continueFrom ?? '';
-    let lastError: GeminiClientError | null = null;
-    let quotaError: GeminiClientError | null = null;
-    let lastModelUsed: string = MODEL_FALLBACK_CHAIN[0];
-    let lastStallReason: StreamTruncationReason = 'NETWORK';
-
-    type StreamAttempt = { model: string; useProxy: boolean };
-    const attempts: StreamAttempt[] = [];
-    if (useProxy) {
-      attempts.push({ model: MODEL_FALLBACK_CHAIN[0], useProxy: true });
-    }
-    if (byokKey) {
-      for (const model of MODEL_FALLBACK_CHAIN) {
-        attempts.push({ model, useProxy: false });
-      }
-    }
-
-  for (const attempt of attempts) {
-    const { model } = attempt;
+  for (const model of MODEL_FALLBACK_CHAIN) {
     if (params.signal?.aborted) {
       if (accumulatedAll.trim()) {
         return {
@@ -1311,10 +1169,10 @@ async function streamWithFallback(params: {
     try {
       const outcome = await streamSingleModel({
         model,
-        apiKey: attempt.useProxy ? '' : byokKey,
-        useProxy: attempt.useProxy,
+        apiKey: byokKey,
         input: effectiveInput,
         systemInstruction: params.systemInstruction,
+        images: params.images,
         temperature: params.temperature,
         maxOutputTokens: params.maxOutputTokens ?? DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
         thinkingLevel: params.thinkingLevel,
@@ -1384,11 +1242,7 @@ async function streamWithFallback(params: {
         quotaError = geminiErr;
       }
 
-      if (
-        !attempt.useProxy &&
-        geminiErr.status &&
-        isInvalidKeyError(geminiErr.status, geminiErr.message)
-      ) {
+      if (geminiErr.status && isInvalidKeyError(geminiErr.status, geminiErr.message)) {
         if (accumulatedAll.trim()) {
           return {
             text: accumulatedAll,
@@ -1401,11 +1255,7 @@ async function streamWithFallback(params: {
         throw geminiErr;
       }
 
-      // Lỗi vùng từ proxy -> bỏ qua retry proxy, chuyển thẳng sang BYOK (nếu có) hoặc throw về dữ liệu mẫu
       if (geminiErr.reason === 'LOCATION_NOT_SUPPORTED') {
-        if (attempt.useProxy && byokKey) {
-          continue;
-        }
         if (accumulatedAll.trim()) {
           return {
             text: accumulatedAll,
@@ -1416,14 +1266,6 @@ async function streamWithFallback(params: {
           };
         }
         throw geminiErr;
-      }
-
-      if (attempt.useProxy && byokKey) {
-        continue;
-      }
-
-      if (proxyOnly) {
-        break;
       }
 
       if (geminiErr.status && FALLBACK_STATUS_CODES.has(geminiErr.status)) {
@@ -1443,7 +1285,6 @@ async function streamWithFallback(params: {
     }
   }
 
-  // Nếu đã nhận được một phần nội dung trước khi hết danh sách fallback -> giữ nguyên text và báo truncated để user bấm "Tiếp tục trả lời"
   if (accumulatedAll.trim() && accumulatedAll !== (params.continueFrom ?? '')) {
     return {
       text: accumulatedAll,
@@ -1461,11 +1302,6 @@ async function streamWithFallback(params: {
     lastError ??
     new GeminiClientError('Hệ thống đang bận. Vui lòng thử lại sau ít phút.')
   );
-  } finally {
-    if (streamDedupeKey) {
-      activeProxyStreamKeys.delete(streamDedupeKey);
-    }
-  }
 }
 
 function normalizeOptionKey(raw: unknown): OptionKey {
@@ -1488,17 +1324,13 @@ function detectTutorThinkingLevel(
   subject: SubjectId,
   question: string,
   hasWrongContext: boolean,
-  proxyOnly = false
+  hasImages = false
 ): ThinkingLevel {
+  if (hasImages) return 'low';
   const lower = question.toLowerCase();
   const isEssayGrading =
     subject === 'van' &&
     /(chấm bài|nghị luận|viết đoạn|nhận xét bài viết|mở bài|dàn ý chi tiết)/.test(lower);
-
-  // Khi chạy proxy chưa có BYOK: ưu tiên minimal để có chữ đầu tiên nhanh nhất
-  if (proxyOnly) {
-    return isEssayGrading ? 'low' : 'minimal';
-  }
 
   const isHardMath =
     subject === 'toan' &&
@@ -1507,7 +1339,7 @@ function detectTutorThinkingLevel(
       lower
     );
 
-  // Giữ thinkingLevel ở mức low / minimal để ưu tiên tốc độ phản hồi và tránh tiêu tốn token ngầm
+  // Ưu tiên minimal cho hỏi thường để phản hồi nhanh nhất
   if (isEssayGrading || isHardMath || hasWrongContext) return 'low';
   return 'minimal';
 }
@@ -1542,7 +1374,6 @@ export async function testGeminiConnection(
     temperature: 0,
     maxOutputTokens: 16,
     thinkingLevel: 'minimal',
-    preferDirectKey: apiKey.trim().length > 0,
     signal,
   });
   return { ok: result.text.trim().length > 0, modelUsed: result.modelUsed };
@@ -1556,10 +1387,6 @@ export async function enrichTopicWithAI(
   const subjectName = SUBJECTS[topic.subject].name;
   const prompt = `Biên soạn ngắn gọn bài "${topic.name}" (${subjectName} lớp ${topic.grade}, ${topic.category}/${topic.subcategory}) chuẩn SGK GDPT 2018.
 Công thức Toán/Lý/Hóa dùng $...$. Điền đủ các trường JSON, selfCheck chỉ 1 đáp án đúng.`.trim();
-
-  const dedupeKey = isProxyOnlyMode(apiKey)
-    ? buildCompactSignature(['enrich', topic.id])
-    : undefined;
 
   const { text: rawJson } = await runSerialized(
     () =>
@@ -1628,8 +1455,7 @@ Công thức Toán/Lý/Hóa dùng $...$. Điền đủ các trường JSON, self
         },
         signal,
       }),
-    signal,
-    dedupeKey
+    signal
   );
 
   const parsed = parseSafeJson<Partial<AIEnrichedTopicContent>>(
@@ -1761,10 +1587,6 @@ export async function generateAIExamBundle(params: {
   const thinkingLevel: ThinkingLevel =
     params.subject === 'van' || params.difficulty === 'kho' ? 'low' : 'minimal';
 
-  const dedupeKey = isProxyOnlyMode(params.apiKey)
-    ? buildCompactSignature(['exam', params.subject, safeCount, params.difficulty, isLiterature])
-    : undefined;
-
   const { text: rawJson, modelUsed } = await runSerialized(
     () =>
       callWithFallback({
@@ -1777,8 +1599,7 @@ export async function generateAIExamBundle(params: {
         thinkingLevel,
         signal: params.signal,
       }),
-    params.signal,
-    dedupeKey
+    params.signal
   );
 
   const parsed = parseSafeJson<{
@@ -1881,10 +1702,6 @@ export async function generateTheoryFlashcards(params: {
     .filter(Boolean)
     .join('\n');
 
-  const dedupeKey = isProxyOnlyMode(params.apiKey)
-    ? buildCompactSignature(['flashcards', params.subject, params.grade, params.topicFocus.slice(0, 60), count])
-    : undefined;
-
   const { text: rawJson } = await runSerialized(
     () =>
       callWithFallback({
@@ -1914,8 +1731,7 @@ export async function generateTheoryFlashcards(params: {
         thinkingLevel: 'minimal',
         signal: params.signal,
       }),
-    params.signal,
-    dedupeKey
+    params.signal
   );
 
   const parsed = parseSafeJson<{ cards?: Array<Partial<AITheoryFlashcard>> }>(
@@ -1984,15 +1800,25 @@ function buildTutorInput(params: {
     : `${contextBlock}Câu hỏi (${subjectName}): ${params.question}`;
 }
 
+export const IMAGE_GRADING_SYSTEM_PROMPT = `Bạn là giáo viên chấm thi tuyển sinh vào lớp 10 (GDPT 2018, Việt Nam).
+Khi học sinh gửi ảnh chụp đề bài hoặc bài làm/nháp:
+1. Nếu là **ảnh bài làm/nháp**: chấm theo thang điểm thi vào 10, trình bày rõ:
+   - **Đọc lại ý chính**: tóm tắt ngắn nội dung ảnh (nếu chữ mờ hoặc thiếu dòng, nêu rõ phần chưa đọc chắc).
+   - **Điểm ước tính & nhận xét**: chấm điểm ước tính (ví dụ /1,0; /2,0; /10 tùy câu) kèm lỗi trình bày/bước thiếu/lỗi tính toán.
+   - **Sửa lại chuẩn thi 10**: viết lại phần bị sai hoặc thiếu theo đúng barem ăn điểm tối đa (công thức dùng KaTeX $...$ hoặc $$...$$).
+   - **Mẹo tránh mất điểm**: 1 lưu ý ngắn gọn.
+2. Nếu là **ảnh đề bài**: giải rõ theo 3 ý (Hướng giải nhanh, Các bước chi tiết, Bẫy hay sai).
+Trình bày ngắn gọn, dễ đọc trên điện thoại.`;
+
 /**
- * Streaming Gia sư AI (ưu tiên TTFB & flush chunk sớm trên luồng proxy).
- * Tự động tách timeout chờ chunk đầu vs watchdog giữa các chunk; trả về metadata finishReason/truncated.
+ * Streaming Gia sư AI (BYOK gọi thẳng Gemini API, hỗ trợ đính kèm ảnh chụp đề/bài làm).
  */
 export async function askTutorAIStream(params: {
   apiKey: string;
   subject: SubjectId;
   history: TutorMessage[];
   question: string;
+  images?: TutorImageInput[];
   lessonContext?: NormalizedTopic | null;
   wrongQuestionContext?: WrongQuestionContext | null;
   thinkingLevel?: ThinkingLevel;
@@ -2002,28 +1828,32 @@ export async function askTutorAIStream(params: {
   signal?: AbortSignal;
 }): Promise<TutorStreamResult> {
   const subjectName = SUBJECTS[params.subject].name;
-  const proxyOnly = isProxyOnlyMode(params.apiKey);
-  const input = buildTutorInput(params);
+  const hasImages = Boolean(params.images && params.images.length > 0);
+  const input = buildTutorInput({
+    ...params,
+    question:
+      params.question.trim() ||
+      (hasImages
+        ? 'Hãy đọc ảnh này, chấm/bắt lỗi trình bày theo thang điểm thi vào 10 và sửa lại chuẩn.'
+        : ''),
+  });
   const thinkingLevel =
     params.thinkingLevel ??
     detectTutorThinkingLevel(
       params.subject,
       params.question,
       Boolean(params.wrongQuestionContext),
-      proxyOnly
+      hasImages
     );
-  const maxOutputTokens = proxyOnly
-    ? params.continueFrom
-      ? PROXY_CONTINUE_MAX_OUTPUT_TOKENS
-      : PROXY_CHAT_MAX_OUTPUT_TOKENS
-    : DEFAULT_CHAT_MAX_OUTPUT_TOKENS;
+  const basePrompt = hasImages ? IMAGE_GRADING_SYSTEM_PROMPT : TUTOR_SYSTEM_PROMPT;
 
   return streamWithFallback({
     apiKey: params.apiKey,
     input,
-    systemInstruction: `${TUTOR_SYSTEM_PROMPT}\nMôn: ${subjectName}.`,
-    temperature: 0.4,
-    maxOutputTokens,
+    systemInstruction: `${basePrompt}\nMôn: ${subjectName}.`,
+    images: params.images,
+    temperature: hasImages ? 0.25 : 0.4,
+    maxOutputTokens: DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
     thinkingLevel,
     continueFrom: params.continueFrom,
     onChunk: params.onChunk,
@@ -2037,13 +1867,14 @@ export async function askTutorAI(params: {
   subject: SubjectId;
   history: TutorMessage[];
   question: string;
+  images?: TutorImageInput[];
   lessonContext?: NormalizedTopic | null;
   wrongQuestionContext?: WrongQuestionContext | null;
   thinkingLevel?: ThinkingLevel;
   signal?: AbortSignal;
 }): Promise<string> {
   const subjectName = SUBJECTS[params.subject].name;
-  const proxyOnly = isProxyOnlyMode(params.apiKey);
+  const hasImages = Boolean(params.images && params.images.length > 0);
   const input = buildTutorInput(params);
   const thinkingLevel =
     params.thinkingLevel ??
@@ -2051,15 +1882,17 @@ export async function askTutorAI(params: {
       params.subject,
       params.question,
       Boolean(params.wrongQuestionContext),
-      proxyOnly
+      hasImages
     );
+  const basePrompt = hasImages ? IMAGE_GRADING_SYSTEM_PROMPT : TUTOR_SYSTEM_PROMPT;
 
   const { text } = await callWithFallback({
     apiKey: params.apiKey,
     input,
-    systemInstruction: `${TUTOR_SYSTEM_PROMPT}\nMôn: ${subjectName}.`,
-    temperature: 0.4,
-    maxOutputTokens: proxyOnly ? PROXY_CHAT_MAX_OUTPUT_TOKENS : DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
+    systemInstruction: `${basePrompt}\nMôn: ${subjectName}.`,
+    images: params.images,
+    temperature: hasImages ? 0.25 : 0.4,
+    maxOutputTokens: DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
     thinkingLevel,
     signal: params.signal,
   });
@@ -2080,7 +1913,6 @@ export async function explainAnswerStream(params: {
   onStatus?: (phase: 'connecting' | 'streaming') => void;
   signal?: AbortSignal;
 }): Promise<string> {
-  const proxyOnly = isProxyOnlyMode(params.apiKey);
   const input = `Câu hỏi (${SUBJECTS[params.subject].shortName}): ${params.question}
 Học sinh chọn: ${params.chosenAnswer || 'bỏ trống'} | Đáp án đúng: ${params.correctAnswer}
 ${params.baseExplanation ? `Gợi ý gốc: ${params.baseExplanation.slice(0, 220)}` : ''}
@@ -2091,7 +1923,7 @@ Giải thích ngắn gọn dễ hiểu trong 3–4 dòng, công thức dùng $..
     input,
     systemInstruction: 'Gia sư THCS Việt Nam. Trả lời cực gọn, đúng trọng tâm, chuẩn KaTeX $...$.',
     temperature: 0.3,
-    maxOutputTokens: proxyOnly ? PROXY_QUICK_EXPLAIN_MAX_OUTPUT_TOKENS : DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
+    maxOutputTokens: DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
     thinkingLevel: 'minimal',
     onChunk: params.onChunk,
     onStatus: params.onStatus,
@@ -2161,10 +1993,6 @@ export async function generateSpeedGameQuestions(params: {
   const prompt = `Tạo đúng ${count} câu trắc nghiệm nhanh GDPT 2018 (${scopeLabel}).
 Câu hỏi ngắn 1 dòng, mọi công thức Toán/Lý/Hóa bọc trong $...$ (không dùng $$), thoát dấu \\\\ chuẩn JSON. explanation dưới 2 câu. subject: "toan"|"van"|"english"|"khtn". ${avoidNote}`.trim();
 
-  const dedupeKey = isProxyOnlyMode(params.apiKey)
-    ? buildCompactSignature(['game_speed', params.subject, count])
-    : undefined;
-
   const { text: rawJson } = await runSerialized(
     () =>
       callWithFallback({
@@ -2205,8 +2033,7 @@ Câu hỏi ngắn 1 dòng, mọi công thức Toán/Lý/Hóa bọc trong $...$ (
         thinkingLevel: 'minimal',
         signal: params.signal,
       }),
-    params.signal,
-    dedupeKey
+    params.signal
   );
 
   const parsed = parseSafeJson<{
@@ -2265,10 +2092,6 @@ export async function generateTrapGameCards(params: {
   const prompt = `Tạo đúng ${count} nhận định "Đúng hay Bẫy?" thi vào 10 (${scopeLabel}).
 50% đúng (isTrap: false), 50% bẫy (isTrap: true). statement 1–2 câu, mọi công thức bọc trong $...$ (không dùng $$, thoát \\\\ chuẩn JSON), explanation dưới 2 câu.`.trim();
 
-  const dedupeKey = isProxyOnlyMode(params.apiKey)
-    ? buildCompactSignature(['game_trap', params.subject, count])
-    : undefined;
-
   const { text: rawJson } = await runSerialized(
     () =>
       callWithFallback({
@@ -2300,8 +2123,7 @@ export async function generateTrapGameCards(params: {
         thinkingLevel: 'minimal',
         signal: params.signal,
       }),
-    params.signal,
-    dedupeKey
+    params.signal
   );
 
   const parsed = parseSafeJson<{
@@ -2356,10 +2178,6 @@ export async function generateWordleGameWords(params: {
 word: 1 từ A–Z không dấu 3–6 ký tự viết HOA. hint & summary: 1 câu ngắn (công thức bọc trong $...$, không dùng $$, thoát \\\\ chuẩn JSON).
 ${avoidList ? `Không lặp: ${avoidList}.` : ''}`.trim();
 
-  const dedupeKey = isProxyOnlyMode(params.apiKey)
-    ? buildCompactSignature(['game_wordle', params.subject, count])
-    : undefined;
-
   const { text: rawJson } = await runSerialized(
     () =>
       callWithFallback({
@@ -2390,8 +2208,7 @@ ${avoidList ? `Không lặp: ${avoidList}.` : ''}`.trim();
         thinkingLevel: 'minimal',
         signal: params.signal,
       }),
-    params.signal,
-    dedupeKey
+    params.signal
   );
 
   const parsed = parseSafeJson<{
@@ -2445,10 +2262,6 @@ export async function generateMatchPairs(params: {
   const prompt = `Tạo đúng ${count} cặp thẻ ghép kiến thức GDPT 2018 (${scopeLabel}).
 left: khái niệm ngắn (2–5 từ). right: công thức bọc trong $...$ (không dùng $$, thoát \\\\ chuẩn JSON) hoặc ý nghĩa cốt lõi (1 dòng). Khớp 1–1 rõ ràng.`.trim();
 
-  const dedupeKey = isProxyOnlyMode(params.apiKey)
-    ? buildCompactSignature(['game_match', params.subject, count])
-    : undefined;
-
   const { text: rawJson } = await runSerialized(
     () =>
       callWithFallback({
@@ -2478,8 +2291,7 @@ left: khái niệm ngắn (2–5 từ). right: công thức bọc trong $...$ (k
         thinkingLevel: 'minimal',
         signal: params.signal,
       }),
-    params.signal,
-    dedupeKey
+    params.signal
   );
 
   const parsed = parseSafeJson<{

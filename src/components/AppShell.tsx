@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   Flame,
   Gamepad2,
+  HelpCircle,
   Layers,
   LayoutGrid,
   Map,
@@ -38,6 +39,7 @@ const NAV_ITEMS = [
   { to: '/practice', label: 'Luyện đề', mobileLabel: 'Luyện đề', icon: ClipboardCheck, end: false },
   { to: '/tools', label: 'Công cụ & Tra cứu', mobileLabel: 'Công cụ', icon: Wrench, end: false },
   { to: '/tutor', label: 'Gia sư AI', mobileLabel: 'Gia sư', icon: MessageSquareText, end: false },
+  { to: '/guide', label: 'Hướng dẫn', mobileLabel: 'Hướng dẫn', icon: HelpCircle, end: false },
   { to: '/settings', label: 'Tiến độ & Cài đặt', mobileLabel: 'Cài đặt', icon: Settings, end: false },
 ] as const;
 
@@ -343,6 +345,22 @@ export function AppShell({
             <div className="hidden sm:block">
               <PomodoroWidget />
             </div>
+
+            <NavLink
+              to="/guide"
+              aria-label="Hướng dẫn sử dụng"
+              title="Hướng dẫn sử dụng"
+              className={({ isActive }) =>
+                `inline-flex items-center justify-center gap-1.5 w-11 sm:w-auto h-11 sm:h-9 sm:px-3 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-95 ${
+                  isActive
+                    ? 'border-[#4F46E5] bg-[#4F46E5]/10 text-[#4F46E5] dark:text-[#A5B4FC] dark:border-[#6366F1]'
+                    : 'border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#0B0F19] text-[#374151] dark:text-[#CBD5E1] hover:border-[#4F46E5]/50'
+                }`
+              }
+            >
+              <HelpCircle className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Hướng dẫn</span>
+            </NavLink>
 
             <button
               type="button"

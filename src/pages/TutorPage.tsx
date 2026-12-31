@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   BookOpen,
   BookmarkPlus,
+  ImagePlus,
   Loader2,
   RotateCcw,
   Send,
@@ -23,6 +24,14 @@ import {
   WrongQuestionContext,
   askTutorAIStream,
 } from '../utils/gemini';
+import {
+  AttachedImage,
+  MAX_ATTACHED_IMAGES,
+  compressImageFile,
+  extractClipboardImages,
+  revokeAttachedImage,
+  revokeAttachedImages,
+} from '../utils/imageAttach';
 import { MathMarkdown } from '../components/MathMarkdown';
 
 const STARTER_PROMPTS: Record<SubjectId, string[]> = {
@@ -47,6 +56,7 @@ const STARTER_PROMPTS: Record<SubjectId, string[]> = {
 interface ChatEntry extends TutorMessage {
   id: string;
   subject: SubjectId;
+  images?: AttachedImage[];
   truncated?: boolean;
   truncationReason?: StreamTruncationReason;
   truncationNote?: string;
@@ -95,13 +105,24 @@ export function TutorPage() {
   const [selectedWrongNote, setSelectedWrongNote] = useState<WrongNote | null>(null);
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const [draft, setDraft] = useState('');
+  const [attachedImages, setAttachedImages] = useState<AttachedImage[]>([]);
+  const [attachingImage, setAttachingImage] = useState(false);
   const [loading, setLoading] = useState(false);
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const sendingRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const isComposingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<ChatEntry[]>([]);
+  const pendingImagesRef = useRef<AttachedImage[]>([]);
+
+  messagesRef.current = messages;
+  pendingImagesRef.current = attachedImages;
 
   useEffect(() => {
     if (activeLessonContext?.subject) {
@@ -115,45 +136,139 @@ export function TutorPage() {
 
   useEffect(() => {
     return () => {
+      requestSeqRef.current += 1;
       abortRef.current?.abort();
+      revokeAttachedImages(pendingImagesRef.current);
+      for (const msg of messagesRef.current) {
+        if (msg.images?.length) revokeAttachedImages(msg.images);
+      }
     };
   }, []);
 
+  const clearInputField = useCallback(() => {
+    setDraft('');
+    if (textareaRef.current) {
+      textareaRef.current.value = '';
+    }
+  }, []);
+
+  const attachFiles = useCallback(async (files: File[]) => {
+    if (files.length === 0) return;
+    const remaining = MAX_ATTACHED_IMAGES - pendingImagesRef.current.length;
+    if (remaining <= 0) {
+      setError(`Chỉ đính kèm tối đa ${MAX_ATTACHED_IMAGES} ảnh mỗi lần gửi.`);
+      return;
+    }
+
+    const slice = files.slice(0, remaining);
+    setAttachingImage(true);
+    setError(null);
+    const added: AttachedImage[] = [];
+    try {
+      for (const file of slice) {
+        const compressed = await compressImageFile(file);
+        added.push(compressed);
+      }
+      setAttachedImages((prev) => {
+        const room = Math.max(0, MAX_ATTACHED_IMAGES - prev.length);
+        const accepted = added.slice(0, room);
+        const rejected = added.slice(room);
+        if (rejected.length > 0) revokeAttachedImages(rejected);
+        return [...prev, ...accepted];
+      });
+    } catch (err) {
+      revokeAttachedImages(added);
+      setError(err instanceof Error ? err.message : 'Không xử lý được ảnh đã chọn.');
+    } finally {
+      setAttachingImage(false);
+    }
+  }, []);
+
+  const removeAttachedImage = useCallback((id: string) => {
+    setAttachedImages((prev) => {
+      const target = prev.find((img) => img.id === id);
+      if (target) revokeAttachedImage(target);
+      return prev.filter((img) => img.id !== id);
+    });
+  }, []);
+
+  const handlePaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      const imageFiles = extractClipboardImages(e.clipboardData);
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        void attachFiles(imageFiles);
+      }
+    },
+    [attachFiles]
+  );
+
+  const handleFileChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const files = e.target.files ? Array.from(e.target.files) : [];
+      e.target.value = '';
+      if (files.length > 0) {
+        void attachFiles(files);
+      }
+    },
+    [attachFiles]
+  );
+
   const recentWrongNotes = wrongNotes.slice(0, 2);
 
-  const sendQuestion = async (text: string, overrideWrongNote?: WrongNote | null) => {
+  const sendQuestion = async (
+    text: string,
+    options?: { overrideWrongNote?: WrongNote | null; useAttachedImages?: boolean }
+  ) => {
     const cleaned = text.trim();
-    if (!cleaned || loading || sendingRef.current) return;
+    const shouldAttach = options?.useAttachedImages !== false;
+    const imagesToSend = shouldAttach ? [...pendingImagesRef.current] : [];
+
+    if ((!cleaned && imagesToSend.length === 0) || sendingRef.current) return;
 
     if (!hasApiKey) {
       setError('Chưa có Gemini API Key. Hãy dán khóa cá nhân trong mục Cài đặt để hỏi Gia sư AI.');
       return;
     }
 
+    const displayQuestion =
+      cleaned || 'Chấm và sửa lỗi trình bày ảnh này theo thang điểm thi vào 10.';
+
     sendingRef.current = true;
-    const activeWrong = overrideWrongNote !== undefined ? overrideWrongNote : selectedWrongNote;
+    const seq = ++requestSeqRef.current;
+    const activeWrong =
+      options?.overrideWrongNote !== undefined ? options.overrideWrongNote : selectedWrongNote;
     const targetSubject = activeWrong?.subject ?? subject;
 
-    const assistantId = `a_${Date.now()}`;
+    // Xóa sạch ô nhập & danh sách ảnh chờ ngay khi gửi để tránh giữ chữ cuối khi gõ tiếng Việt
+    clearInputField();
+    if (shouldAttach && imagesToSend.length > 0) {
+      setAttachedImages([]);
+    }
+    setError(null);
+
+    const stamp = Date.now();
+    const assistantId = `a_${stamp}_${seq}`;
     const userMsg: ChatEntry = {
-      id: `u_${Date.now()}`,
+      id: `u_${stamp}_${seq}`,
       role: 'user',
-      content: cleaned,
+      content: displayQuestion,
       subject: targetSubject,
+      images: imagesToSend.length > 0 ? imagesToSend : undefined,
     };
     const placeholderMsg: ChatEntry = {
       id: assistantId,
       role: 'assistant',
       content: '',
       subject: targetSubject,
-      sourceQuestion: cleaned,
+      sourceQuestion: displayQuestion,
     };
 
-    // Sliding window: tối đa 6 tin nhắn gần nhất gửi đi
-    const historyWindow = messages.slice(-6).map((m) => ({ role: m.role, content: m.content }));
+    const historyWindow = messagesRef.current
+      .slice(-6)
+      .map((m) => ({ role: m.role, content: m.content }));
+
     setMessages((prev) => [...prev, userMsg, placeholderMsg]);
-    setDraft('');
-    setError(null);
     setLoading(true);
     setStreamingMsgId(assistantId);
 
@@ -168,9 +283,11 @@ export function TutorPage() {
         subject: targetSubject,
         history: historyWindow,
         question: cleaned,
+        images: imagesToSend.map((img) => ({ mimeType: img.mimeType, base64: img.base64 })),
         lessonContext: activeLessonContext,
         wrongQuestionContext: activeWrong ? noteToContext(activeWrong) : null,
         onChunk: (_delta, accumulated) => {
+          if (requestSeqRef.current !== seq) return;
           if (accumulated.trim().length > 0) hasReceivedChunk = true;
           setMessages((prev) =>
             prev.map((m) =>
@@ -189,6 +306,8 @@ export function TutorPage() {
         signal: controller.signal,
       });
 
+      if (requestSeqRef.current !== seq) return;
+
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantId
@@ -206,6 +325,7 @@ export function TutorPage() {
       );
       recordStudyActivity();
     } catch (err) {
+      if (requestSeqRef.current !== seq) return;
       setMessages((prev) => {
         if (!hasReceivedChunk) {
           return prev.filter((m) => m.id !== assistantId);
@@ -234,25 +354,29 @@ export function TutorPage() {
         );
       }
     } finally {
-      sendingRef.current = false;
-      if (abortRef.current === controller) {
-        abortRef.current = null;
+      if (requestSeqRef.current === seq) {
+        sendingRef.current = false;
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        setStreamingMsgId(null);
+        setLoading(false);
       }
-      setStreamingMsgId(null);
-      setLoading(false);
     }
   };
 
   const handleContinueReply = async (entry: ChatEntry, idx: number) => {
     if (loading || sendingRef.current || !hasApiKey) return;
     sendingRef.current = true;
+    const seq = ++requestSeqRef.current;
 
+    const currentMessages = messagesRef.current;
     const prevUser =
       entry.sourceQuestion ??
-      [...messages.slice(0, idx)].reverse().find((m) => m.role === 'user')?.content ??
+      [...currentMessages.slice(0, idx)].reverse().find((m) => m.role === 'user')?.content ??
       'Tiếp tục giải thích câu hỏi trước đó.';
 
-    const historyWindow = messages
+    const historyWindow = currentMessages
       .slice(Math.max(0, idx - 6), idx)
       .map((m) => ({ role: m.role, content: m.content }));
 
@@ -286,12 +410,15 @@ export function TutorPage() {
         wrongQuestionContext: selectedWrongNote ? noteToContext(selectedWrongNote) : null,
         continueFrom: entry.content,
         onChunk: (_delta, accumulated) => {
+          if (requestSeqRef.current !== seq) return;
           setMessages((prev) =>
             prev.map((m) => (m.id === entry.id ? { ...m, content: accumulated } : m))
           );
         },
         signal: controller.signal,
       });
+
+      if (requestSeqRef.current !== seq) return;
 
       setMessages((prev) =>
         prev.map((m) =>
@@ -310,6 +437,7 @@ export function TutorPage() {
       );
       recordStudyActivity();
     } catch (err) {
+      if (requestSeqRef.current !== seq) return;
       if (!controller.signal.aborted) {
         setMessages((prev) =>
           prev.map((m) =>
@@ -328,21 +456,27 @@ export function TutorPage() {
         );
       }
     } finally {
-      sendingRef.current = false;
-      if (abortRef.current === controller) {
-        abortRef.current = null;
+      if (requestSeqRef.current === seq) {
+        sendingRef.current = false;
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        setStreamingMsgId(null);
+        setLoading(false);
       }
-      setStreamingMsgId(null);
-      setLoading(false);
     }
+  };
+
+  const handleStop = () => {
+    abortRef.current?.abort();
   };
 
   const handleAskWrongNote = (note: WrongNote) => {
     setSelectedWrongNote(note);
     setSubject(note.subject);
-    sendQuestion(
+    void sendQuestion(
       `Mình làm sai câu này, hãy phân tích lỗi nhầm lẫn và hướng dẫn cách làm chuẩn:\n"${note.question}"`,
-      note
+      { overrideWrongNote: note, useAttachedImages: false }
     );
   };
 
@@ -358,12 +492,23 @@ export function TutorPage() {
   };
 
   const clearChat = () => {
+    requestSeqRef.current += 1;
+    sendingRef.current = false;
     abortRef.current?.abort();
+    abortRef.current = null;
+    for (const msg of messagesRef.current) {
+      if (msg.images?.length) revokeAttachedImages(msg.images);
+    }
+    revokeAttachedImages(pendingImagesRef.current);
+    setAttachedImages([]);
+    clearInputField();
     setMessages([]);
     setError(null);
     setStreamingMsgId(null);
     setLoading(false);
   };
+
+  const canSubmit = !loading && !attachingImage && (draft.trim().length > 0 || attachedImages.length > 0);
 
   return (
     <div className="space-y-3.5 flex flex-col h-[calc(100vh-8.5rem)] lg:h-[calc(100vh-5.5rem)] min-h-[540px]">
@@ -374,7 +519,7 @@ export function TutorPage() {
             Gia sư AI
           </h1>
           <p className="text-sm text-[#4B5563] dark:text-[#94A3B8]">
-            Hỏi bài 3 bước: hướng giải, các bước làm và lưu ý dễ sai.
+            Hỏi bài 3 bước hoặc dán/chọn ảnh đề và bài làm để chấm theo thang điểm thi lớp 10.
           </p>
         </div>
 
@@ -476,7 +621,7 @@ export function TutorPage() {
                   Môn đang chọn: {SUBJECTS[subject].name}
                 </h2>
                 <p className="text-sm text-[#4B5563] dark:text-[#94A3B8]">
-                  Gõ đề bài cần giải, hỏi tiếp bài đang mở hoặc chọn nhanh câu sai gần đây.
+                  Gõ đề bài, nhấn Ctrl/Cmd+V dán ảnh chụp bài làm hoặc chọn ảnh từ máy để AI chấm &amp; sửa.
                 </p>
               </div>
 
@@ -485,7 +630,7 @@ export function TutorPage() {
                   <button
                     key={prompt}
                     type="button"
-                    onClick={() => sendQuestion(prompt)}
+                    onClick={() => void sendQuestion(prompt, { useAttachedImages: false })}
                     className="w-full min-h-[44px] text-left px-4 py-3 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-[#F6F7FB] dark:bg-[#0B0F19] hover:border-[#4F46E5]/50 text-sm text-[#1F2937] dark:text-[#E2E8F0] transition-colors cursor-pointer"
                   >
                     {prompt}
@@ -536,7 +681,21 @@ export function TutorPage() {
                     }`}
                   >
                     {msg.role === 'user' ? (
-                      <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                      <>
+                        {msg.images && msg.images.length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {msg.images.map((img) => (
+                              <img
+                                key={img.id}
+                                src={img.previewUrl}
+                                alt={img.name}
+                                className="max-h-48 max-w-full rounded-xl object-contain bg-white/10"
+                              />
+                            ))}
+                          </div>
+                        )}
+                        <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                      </>
                     ) : (
                       <>
                         <div className="text-xs font-medium text-[#6B7280] dark:text-[#94A3B8] flex items-center justify-between gap-4">
@@ -611,7 +770,7 @@ export function TutorPage() {
                 key={chip.label}
                 type="button"
                 disabled={loading}
-                onClick={() => sendQuestion(chip.prompt)}
+                onClick={() => void sendQuestion(chip.prompt, { useAttachedImages: false })}
                 className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#131A2A] hover:border-[#4F46E5]/60 hover:text-[#4F46E5] dark:hover:text-[#A5B4FC] disabled:opacity-50 text-xs font-medium text-[#374151] dark:text-[#CBD5E1] transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Sparkles className="w-3 h-3 text-[#4F46E5] dark:text-[#818CF8]" />
@@ -621,32 +780,97 @@ export function TutorPage() {
           </div>
         </div>
 
+        {/* Xem trước ảnh đính kèm */}
+        {attachedImages.length > 0 && (
+          <div className="px-3 sm:px-4 pt-2 bg-[#FAFBFD] dark:bg-[#0F1523] flex flex-wrap gap-2">
+            {attachedImages.map((img) => (
+              <div key={img.id} className="relative group">
+                <img
+                  src={img.previewUrl}
+                  alt={img.name}
+                  className="h-16 w-16 rounded-xl object-cover border border-[#E5E7EB] dark:border-white/15 bg-white dark:bg-[#131A2A]"
+                />
+                <button
+                  type="button"
+                  onClick={() => removeAttachedImage(img.id)}
+                  aria-label="Xóa ảnh"
+                  className="absolute -top-1.5 -right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#111827] text-white hover:bg-rose-600 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Thanh nhập câu hỏi */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            sendQuestion(draft);
+            if (isComposingRef.current) return;
+            const currentVal = textareaRef.current?.value ?? draft;
+            void sendQuestion(currentVal);
           }}
-          className="p-3 sm:p-4 bg-[#FAFBFD] dark:bg-[#0F1523] flex items-end gap-2.5"
+          className="p-3 sm:p-4 bg-[#FAFBFD] dark:bg-[#0F1523] flex items-end gap-2"
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={handleFileChange}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={loading || attachingImage || attachedImages.length >= MAX_ATTACHED_IMAGES}
+            onClick={() => fileInputRef.current?.click()}
+            title="Chọn ảnh đề bài hoặc bài làm"
+            aria-label="Chọn ảnh đề bài hoặc bài làm"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#131A2A] text-[#4B5563] dark:text-[#CBD5E1] hover:border-[#4F46E5]/60 hover:text-[#4F46E5] dark:hover:text-[#A5B4FC] disabled:opacity-40 transition-colors shrink-0 cursor-pointer"
+          >
+            {attachingImage ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <ImagePlus className="w-4 h-4" />
+            )}
+          </button>
+
           <textarea
+            ref={textareaRef}
             rows={1}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+            }}
+            onPaste={handlePaste}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (
+                e.key === 'Enter' &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229 &&
+                !isComposingRef.current
+              ) {
                 e.preventDefault();
-                sendQuestion(draft);
+                const value = e.currentTarget.value;
+                e.currentTarget.value = '';
+                setDraft('');
+                void sendQuestion(value);
               }
             }}
-            placeholder={`Hỏi bài môn ${SUBJECTS[subject].shortName}... (Enter để gửi)`}
+            placeholder={`Hỏi bài môn ${SUBJECTS[subject].shortName} hoặc dán ảnh (Ctrl+V)...`}
             className="flex-1 min-h-[44px] max-h-32 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-white/10 bg-white dark:bg-[#131A2A] text-sm text-[#111827] dark:text-white placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#4F46E5] resize-none"
           />
 
           {loading ? (
             <button
               type="button"
-              onClick={() => abortRef.current?.abort()}
+              onClick={handleStop}
               aria-label="Dừng tạo"
               className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl border border-rose-200 dark:border-rose-500/40 bg-white dark:bg-[#131A2A] text-sm font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer shrink-0 whitespace-nowrap"
             >
@@ -656,7 +880,7 @@ export function TutorPage() {
           ) : (
             <button
               type="submit"
-              disabled={!draft.trim()}
+              disabled={!canSubmit}
               className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50 text-white text-sm font-medium transition-colors cursor-pointer shrink-0 whitespace-nowrap"
             >
               <Send className="w-4 h-4" />
